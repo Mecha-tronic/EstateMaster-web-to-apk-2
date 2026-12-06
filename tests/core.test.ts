@@ -536,6 +536,9 @@ describe('credentials, sessions, challenges', () => {
 
   test('route gate: only intended routes are public', () => {
     for (const [m, p] of [['GET', '/api/health'], ['POST', '/api/auth/login'], ['POST', '/api/banks/equity/callback'], ['POST', '/api/mpesa/callback/s3cretPathValue1234']] as const) assert.equal(isPublicRoute(m, p), true, `${m} ${p}`);
+    // a single trailing slash is the same route in Express, so it must be the same in the gate
+    for (const [m, p] of [['GET', '/api/health/'], ['POST', '/api/auth/login/']] as const) assert.equal(isPublicRoute(m, p), true, `${m} ${p}`);
+    for (const [m, p] of [['GET', '/api/health//'], ['GET', '/api/tenants/'], ['POST', '/api/payments/record/'], ['GET', '/api/health/x']] as const) assert.equal(isPublicRoute(m, p), false, `${m} ${p}`);
     for (const [m, p] of [['GET', '/api/tenants'], ['GET', '/api/payments'], ['POST', '/api/payments/record'], ['POST', '/api/mpesa/callback'], ['POST', '/api/mpesa/callback/short'], ['POST', '/api/mpesa/simulate-approval'], ['POST', '/api/emails/send'], ['GET', '/api/landlords'], ['POST', '/api/banks/verify-transaction'], ['GET', '/api/banks/status'], ['PATCH', '/api/landlords/x'], ['DELETE', '/api/tenants/x']] as const) assert.equal(isPublicRoute(m, p), false, `${m} ${p}`);
   });
 

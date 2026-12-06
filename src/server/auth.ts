@@ -387,9 +387,18 @@ const PUBLIC_ROUTES: Array<{ method: string; pattern: RegExp }> = [
   { method: 'GET', pattern: /^\/api\/payments\/[^/]+\/receipt-pdf$/ }
 ];
 
+/**
+ * Express serves "/api/health" and "/api/health/" with the same handler, so the gate must treat them the same.
+ * Exactly one trailing slash is removed (mirrors Express's non-strict routing); anything else stays non-matching.
+ */
+export function normalizeApiPath(path: string): string {
+  return path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path;
+}
+
 export function isPublicRoute(method: string, path: string): boolean {
   const m = method.toUpperCase();
-  return PUBLIC_ROUTES.some((r) => r.method === m && r.pattern.test(path));
+  const p = normalizeApiPath(path);
+  return PUBLIC_ROUTES.some((r) => r.method === m && r.pattern.test(p));
 }
 
 /** Paths a user with a pending forced password change may still reach. */
@@ -402,7 +411,7 @@ const ALLOWED_WHILE_PASSWORD_CHANGE_PENDING = [/^\/api\/auth\/(me|logout|change-
 export async function apiGate(req: ReqLike, res: ResLike, next: NextLike) {
   try {
     // OPTIONS (CORS preflight) is answered before this gate.
-    const path = req.baseUrl ? `${req.baseUrl}${req.path}` : req.path;
+    const path = normalizeApiPath(req.baseUrl ? `${req.baseUrl}${req.path}` : req.path);
     const auth = await resolveAuth(req);
     if (auth) req.auth = auth;
 
