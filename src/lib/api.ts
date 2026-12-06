@@ -140,12 +140,28 @@ export async function testServerConnection(targetUrl?: string): Promise<ServerSt
     } catch { /* optional */ }
     return { connected: true, latencyMs: latency, message: 'Server connection verified and active.', serverTime: data.time || new Date().toISOString(), emailConfigured, emailProvider };
   } catch (err: any) {
+    const latencyMs = Date.now() - started;
+    if (err?.name === 'AbortError') {
+      return { connected: false, latencyMs, message: 'No answer after 75 seconds. The server may be offline or the address may be wrong. Free servers can take about a minute to wake up, so try again once.' };
+    }
+    // Browsers report DNS, TLS, "offline" and CORS refusals with the same "Failed to fetch". A no-cors request succeeds
+    // whenever the server can be reached at all (the response is just unreadable), which tells the two cases apart.
+    const shown = base || (typeof window !== 'undefined' ? window.location.origin : '');
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    let reachable = false;
+    try {
+      const probe = new AbortController();
+      const probeTimer = setTimeout(() => probe.abort(), 15_000);
+      await fetch(`${base}/api/health`, { mode: 'no-cors', cache: 'no-store', signal: probe.signal });
+      clearTimeout(probeTimer);
+      reachable = true;
+    } catch { /* not reachable at all */ }
     return {
       connected: false,
-      latencyMs: Date.now() - started,
-      message: err?.name === 'AbortError'
-        ? 'No answer after 75 seconds. The server may be offline or the address may be wrong. Free servers can take about a minute to wake up, so try again once.'
-        : 'Cannot reach this address. The server may be offline or private (requires a Google sign-in), or the address may be wrong.'
+      latencyMs,
+      message: reachable
+        ? `The server at ${shown} is reachable but it refused this app (CORS). On the server, add ${origin || 'this app\'s origin'} to CORS_ORIGINS.`
+        : `Cannot reach ${shown} from this phone. Check the spelling and your internet connection, then open ${shown}/api/health in the phone's browser: it should show {"status":"ok"...}.`
     };
   }
 }
