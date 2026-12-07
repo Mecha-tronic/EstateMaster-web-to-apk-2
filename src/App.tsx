@@ -16,6 +16,7 @@ import { SubscriptionRenewalModal } from './components/SubscriptionRenewalModal'
 import { SignInView } from './components/SignInView';
 import { SecurityShieldDashboard } from './components/SecurityShieldDashboard';
 import { ServerConnectionModal } from './components/ServerConnectionModal';
+import { TestModeBanner } from './components/TestModeBanner';
 import { InactivityWarningBanner } from './components/InactivityWarningBanner';
 import { App as CapApp } from '@capacitor/app';
 import { registerBackHandler, executeBackHandlers, exitAppSafely } from './lib/backNavigation';
@@ -1042,6 +1043,7 @@ export default function App() {
       />
 
       {/* Backend & Mobile Sync Server Modal */}
+      <TestModeBanner />
       <ServerConnectionModal
         isOpen={showServerSyncModal}
         onClose={closeServerSyncModal}

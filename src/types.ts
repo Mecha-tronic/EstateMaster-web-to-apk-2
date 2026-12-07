@@ -244,7 +244,8 @@ export type PaymentVerificationSource =
   | 'bank-api-query'
   | 'mpesa-daraja'
   | 'statement-reconciliation'
-  | 'manual-landlord';
+  | 'manual-landlord'
+  | 'test-mode';
 
 export type SupportedBank = 'equity' | 'kcb' | 'coop' | 'pesalink';
 

@@ -128,6 +128,32 @@ Limits of the free plans
   payment verification do not need e-mail.
 - Firebase's free quota is 20,000 writes and 50,000 reads per day.
 
+## Testing without real money (TEST MODE)
+
+Set `PAYMENT_TEST_MODE=true` on the server (Render: Environment > Add > Save; it restarts). Payments are then simulated,
+but they are posted through the real ledger, so invoice matching, partial payments, carry-forward, receipts and
+duplicate protection all behave exactly as in production. The app shows an amber **TEST MODE** banner (tap it for these
+instructions).
+
+| What you test | How |
+|---|---|
+| Tenant pays rent by M-Pesa | Press Pay as normal. No prompt is sent; it completes by itself in about 3 seconds with a `TST...` receipt code. |
+| A cancelled M-Pesa payment | Use a phone number ending in `0000`. Nothing is posted. |
+| Landlord pays the licence | Pay the subscription by M-Pesa as normal. It activates the same way. |
+| Tenant pays by bank | In Pay by bank enter a reference starting with `TEST`. `TEST-2500-A1` pays KSh 2,500 (a partial payment); `TESTFULL1` pays the whole balance. Each reference works once; reusing it, or using it for a different tenant, is refused. |
+
+Safety rules built in:
+- Off by default. The server **refuses to start** if test mode is on together with `MPESA_ENVIRONMENT=production` or any
+  live bank credential (`JENGA_*`, `KCB_*`, `COOP_*`, `PESALINK_*` keys and secrets).
+- Test payments are labelled "TEST MODE" on the receipt and in the audit trail, and are never signature-verified.
+- Keep test data in its own database and delete the variable (and the test database) before real use.
+
+The other option, with no code change, is Safaricom's own sandbox (free developer account at
+https://developer.safaricom.co.ke): leave `MPESA_ENVIRONMENT` unset and set the sandbox `MPESA_CONSUMER_KEY`,
+`MPESA_CONSUMER_SECRET`, `MPESA_SHORTCODE`, `MPESA_PASSKEY` and `MPESA_CALLBACK_SECRET`. That exercises Safaricom's real
+callback flow, but only for M-Pesa, and the sandbox is sometimes unreliable. Bank rails have no equivalent without
+each bank's own sandbox account.
+
 ## Troubleshooting
 
 | Symptom | Cause / fix |

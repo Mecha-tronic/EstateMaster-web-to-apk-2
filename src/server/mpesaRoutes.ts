@@ -19,6 +19,7 @@ import { routeInboundCredit, BankRouteDeps, writeWebhookAudit } from './bankRout
 import { normalizeMpesaC2B, normalizeMpesaStk, remainingBalance, PayloadError, NormalizedBankTxn } from '../lib/bankService.js';
 import { normalizeKenyanPhone, isValidKenyanPhone } from './guards.js';
 import { timingSafeEqualStrings } from '../lib/security.js';
+import { isTestMode } from './config.js';
 import type { Invoice, Landlord, Payment, Tenant } from '../types.js';
 
 interface Checkout {
@@ -32,6 +33,8 @@ interface Checkout {
   resultDesc?: string; receiptCode?: string; paymentId?: string;
   /** Callback said success but Daraja could not be reached to confirm; the poller finishes the job. */
   callbackSucceeded?: boolean; callbackReceipt?: string;
+  /** Created in PAYMENT_TEST_MODE: no prompt was sent and no money moves. Completed by the poller. */
+  test?: boolean;
   createdAt: string; lastQueryAt?: string;
 }
 
@@ -133,11 +136,13 @@ export function registerMpesaRoutes(app: App, deps: BankRouteDeps) {
     const c = getDarajaConfig();
     const token = c.isConfigured ? Boolean(await getDarajaToken()) : false;
     return res.json({
-      configured: c.isConfigured, environment: c.env, shortcode: c.shortcode || '',
+      testMode: isTestMode(),
+      configured: c.isConfigured || isTestMode(), environment: isTestMode() ? 'test' : c.env, shortcode: c.shortcode || '',
       hasPasskey: Boolean(c.passkey), hasCallbackUrl: Boolean(c.callbackSecret && (process.env.MPESA_CALLBACK_BASE_URL || process.env.APP_URL)),
       liveTokenConnected: token,
       platformBeneficiary: { phone: process.env.PLATFORM_MPESA_PHONE || '', name: process.env.PLATFORM_ACCOUNT_NAME || 'EstateMaster Kenya' },
-      message: !c.isConfigured ? 'M-Pesa STK is not configured on this server. Bank and manual channels still work.'
+      message: isTestMode() ? 'TEST MODE: M-Pesa payments are simulated. No real money moves.'
+        : !c.isConfigured ? 'M-Pesa STK is not configured on this server. Bank and manual channels still work.'
         : token ? `Connected to Safaricom Daraja (${c.env.toUpperCase()}, shortcode ${c.shortcode}).` : 'Credentials present but the Daraja handshake failed.'
     });
   }));
@@ -145,6 +150,24 @@ export function registerMpesaRoutes(app: App, deps: BankRouteDeps) {
   // ------------------------------------------------------------ STK push
   async function startStk(req: ReqLike, res: ResLike, opts: { type: 'rent' | 'subscription'; amount: number; phone: string; accountRef: string; invoice?: Invoice; landlordId?: string; tenantId?: string }) {
     const auth = req.auth as AuthContext;
+    if (isTestMode()) {
+      // No Safaricom call and no real prompt. The checkout is persisted exactly like a real one and is completed by the
+      // poller through the SAME finishCheckout/ledger path, so matching, receipts and duplicate checks all run.
+      const testPhone = normalizeKenyanPhone(opts.phone);
+      const testCo: Checkout = {
+        id: `ws_CO_TEST_${crypto.randomBytes(9).toString('hex')}`, merchantRequestId: `TEST-${crypto.randomBytes(6).toString('hex')}`, type: opts.type,
+        landlordId: opts.landlordId, invoiceId: opts.invoice?.id, tenantId: opts.tenantId,
+        initiatedBy: auth.userId, initiatedRole: auth.role, phone: testPhone, amount: Math.round(opts.amount), accountRef: opts.accountRef,
+        status: 'PENDING', test: true, createdAt: new Date().toISOString()
+      };
+      await store().set(COLLECTIONS.MPESA_CHECKOUTS, testCo.id, testCo);
+      return res.json({
+        success: true, pending: true, testMode: true, MerchantRequestID: testCo.merchantRequestId, CheckoutRequestID: testCo.id, ResponseCode: '0',
+        ResponseDescription: 'TEST MODE: request accepted (simulated).',
+        CustomerMessage: 'TEST MODE: no real M-Pesa prompt is sent. The payment completes automatically in a few seconds. A phone number ending in 0000 simulates a cancelled payment.',
+        amount: testCo.amount, phone: testPhone, accountRef: testCo.accountRef
+      });
+    }
     const c = getDarajaConfig();
     if (!c.isConfigured) return res.status(503).json({ error: 'M-Pesa STK is not available right now. Please pay by bank transfer or Paybill and verify the reference.' });
     if (!c.callbackSecret || c.callbackSecret.length < 16 || !publicUrl('/api/mpesa/callback')) {
@@ -212,23 +235,26 @@ export function registerMpesaRoutes(app: App, deps: BankRouteDeps) {
   }));
 
   // ------------------------------------------------- finishing a checkout
-  async function finishCheckout(co: Checkout, receipt: string, source: 'callback' | 'query'): Promise<Checkout> {
+  async function finishCheckout(co: Checkout, receipt: string, source: 'callback' | 'query' | 'test'): Promise<Checkout> {
     const reference = receipt || `STK-${co.id}`;
     if (co.type === 'subscription') {
       const r = await activateSubscription(co.landlordId!, reference, co.amount);
       co.status = r.status === 'underpaid' ? 'FAILED' : 'COMPLETED';
       co.receiptCode = reference;
-      co.resultDesc = r.status === 'activated' || r.status === 'duplicate' ? 'Subscription activated.' : 'Amount received was below the subscription fee.';
+      co.resultDesc = r.status === 'activated' || r.status === 'duplicate' ? (source === 'test' ? 'TEST MODE: subscription activated (simulated payment).' : 'Subscription activated.') : 'Amount received was below the subscription fee.';
       if (r.status === 'activated' && r.landlord && deps.onSubscriptionActivated) deps.onSubscriptionActivated(r.landlord, { bank: 'mpesa', reference } as any).catch(() => undefined);
     } else {
       const inv = await store().get<Invoice>(COLLECTIONS.INVOICES, co.invoiceId || '');
       if (!inv) { co.status = 'FAILED'; co.resultDesc = 'Invoice no longer exists.'; return co; }
       const txn: NormalizedBankTxn = {
         bank: 'mpesa', reference, amount: co.amount, currency: 'KES', direction: 'credit', status: 'success', channel: 'MPESA',
-        narration: `M-Pesa STK ${co.accountRef}`, customerReference: co.accountRef, payerPhone: co.phone, transactionDate: new Date().toISOString(),
-        origin: source === 'callback' ? 'daraja' : 'api-query'
+        narration: `${source === 'test' ? 'TEST MODE ' : ''}M-Pesa STK ${co.accountRef}`, customerReference: co.accountRef, payerPhone: co.phone, transactionDate: new Date().toISOString(),
+        origin: source === 'test' ? 'test' : source === 'callback' ? 'daraja' : 'api-query'
       };
-      const r = await processInboundTransaction(txn, { kind: 'post', invoiceId: inv.id, method: 'invoice-reference', confidence: 100 }, { verifiedVia: 'mpesa-daraja', signatureVerified: true });
+      const r = await processInboundTransaction(txn, { kind: 'post', invoiceId: inv.id, method: 'invoice-reference', confidence: 100 },
+        source === 'test'
+          ? { verifiedVia: 'test-mode', signatureVerified: false, notes: 'TEST MODE: simulated M-Pesa payment. No real money was received.' }
+          : { verifiedVia: 'mpesa-daraja', signatureVerified: true });
       co.receiptCode = reference;
       if (r.outcome === 'posted' && r.payment) { co.status = 'COMPLETED'; co.paymentId = r.payment.id; co.resultDesc = r.reason; deps.onPaymentPosted(r.payment, r.invoice).catch(() => undefined); }
       else if (r.outcome === 'duplicate') { co.status = 'COMPLETED'; co.paymentId = r.existingPayment?.id; co.resultDesc = 'Already recorded.'; }
@@ -312,7 +338,20 @@ export function registerMpesaRoutes(app: App, deps: BankRouteDeps) {
     const mine = co && (co.initiatedBy === auth.userId || (co.landlordId === auth.userId && auth.role === 'landlord'));
     if (!co || !mine) return res.status(404).json({ error: 'Payment request not found.' });
 
-    if (co.status === 'PENDING') {
+    if (co.status === 'PENDING' && co.test) {
+      const testAge = Date.now() - new Date(co.createdAt).getTime();
+      if (!isTestMode()) {
+        co.status = 'FAILED'; co.resultDesc = 'Test mode was switched off, so this simulated payment was cancelled.';
+        await store().set(COLLECTIONS.MPESA_CHECKOUTS, co.id, co);
+      } else if (testAge > 3000) {
+        if (/0000$/.test(co.phone)) {
+          co.status = 'FAILED'; co.resultDesc = 'TEST MODE: the payment was cancelled on the phone (simulated).';
+          await store().set(COLLECTIONS.MPESA_CHECKOUTS, co.id, co);
+        } else {
+          await finishCheckout(co, `TST${crypto.randomBytes(5).toString('hex').toUpperCase().slice(0, 7)}`, 'test');
+        }
+      }
+    } else if (co.status === 'PENDING') {
       const age = Date.now() - new Date(co.createdAt).getTime();
       const sinceQuery = co.lastQueryAt ? Date.now() - new Date(co.lastQueryAt).getTime() : Infinity;
       if (age > 8000 && sinceQuery > 6000) {

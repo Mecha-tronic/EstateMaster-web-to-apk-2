@@ -48,7 +48,7 @@ export interface NormalizedBankTxn {
   creditAccount?: string;
   transactionDate: string; // ISO-8601
   /** Where the facts came from. */
-  origin: 'webhook' | 'api-query' | 'statement' | 'daraja';
+  origin: 'webhook' | 'api-query' | 'statement' | 'daraja' | 'test';
 }
 
 // ===========================================================================

@@ -833,6 +833,169 @@ describe('migration & production configuration', () => {
   });
 });
 
+describe('payment test mode (no real money, real ledger)', () => {
+  const clearTest = () => { delete process.env.PAYMENT_TEST_MODE; };
+  const backdate = async (checkoutId: string, ms = 10_000) => {
+    const co: any = await getStore().get(COLLECTIONS.MPESA_CHECKOUTS, checkoutId);
+    await getStore().update(COLLECTIONS.MPESA_CHECKOUTS, checkoutId, { createdAt: new Date(Date.now() - ms).toISOString() });
+    return co;
+  };
+  async function world() {
+    const l = await seedLandlord();
+    const { tenant } = await seedUnitAndTenant(l, 'T1');
+    const inv = await seedInvoice(l, tenant);
+    return { l, tenant, inv, tToken: await tokenFor(tenant, 'tenant') };
+  }
+  const flush = () => { clearTest(); };
+
+  test('is OFF by default: no STK, TEST references are not special', async () => {
+    flush();
+    const { l, inv, tToken } = await world();
+    const stk = await call('POST', '/api/mpesa/stk-push', { token: tToken, body: { invoiceId: inv.id, phone: '0722000111' } });
+    assert.equal(stk.status, 503);
+    const v = await call('POST', '/api/banks/verify-transaction', { token: tToken, body: { bank: 'equity', reference: 'TEST-5000-A1', invoiceId: inv.id } });
+    assert.notEqual(v.body.status, 'verified');
+    assert.equal((await paymentsFor(l.id)).length, 0);
+    const health = await call('GET', '/api/health');
+    assert.equal(health.body.testMode, false);
+  });
+
+  test('M-Pesa STK completes through the real ledger, once, and is labelled as a test', async () => {
+    process.env.PAYMENT_TEST_MODE = 'true';
+    try {
+      const { l, inv, tToken } = await world();
+      const stk = await call('POST', '/api/mpesa/stk-push', { token: tToken, body: { invoiceId: inv.id, phone: '0722000111' } });
+      assert.equal(stk.status, 200, JSON.stringify(stk.body));
+      assert.equal(stk.body.testMode, true);
+      assert.match(stk.body.CheckoutRequestID, /^ws_CO_TEST_/);
+      const id = stk.body.CheckoutRequestID;
+
+      const early = await call('GET', `/api/mpesa/query/${id}`, { token: tToken });
+      assert.equal(early.body.status, 'PENDING'); // takes a few seconds, like a real prompt
+      assert.equal((await paymentsFor(l.id)).length, 0);
+
+      await backdate(id);
+      const done = await call('GET', `/api/mpesa/query/${id}`, { token: tToken });
+      assert.equal(done.body.status, 'COMPLETED', JSON.stringify(done.body));
+      assert.match(done.body.receiptCode, /^TST[0-9A-F]{7}$/);
+      const pays = await paymentsFor(l.id);
+      assert.equal(pays.length, 1);
+      assert.equal(pays[0].amount, 50000);
+      assert.equal(pays[0].verificationSource, 'test-mode');
+      assert.equal(pays[0].bankAudit.signatureVerified, false);
+      const after = await getStore().get<any>(COLLECTIONS.INVOICES, inv.id);
+      assert.equal(after.status, 'Paid');
+      assert.equal(after.amountPaid, 50000);
+
+      // polling again must not post twice
+      await call('GET', `/api/mpesa/query/${id}`, { token: tToken });
+      assert.equal((await paymentsFor(l.id)).length, 1);
+      // and the invoice is now settled, so a new request is refused
+      const again = await call('POST', '/api/mpesa/stk-push', { token: tToken, body: { invoiceId: inv.id, phone: '0722000111' } });
+      assert.equal(again.status, 409);
+    } finally { clearTest(); }
+  });
+
+  test('a phone ending 0000 simulates a cancelled payment and posts nothing', async () => {
+    process.env.PAYMENT_TEST_MODE = 'true';
+    try {
+      const { l, inv, tToken } = await world();
+      const stk = await call('POST', '/api/mpesa/stk-push', { token: tToken, body: { invoiceId: inv.id, phone: '0722000000' } });
+      assert.equal(stk.status, 200);
+      await backdate(stk.body.CheckoutRequestID);
+      const r = await call('GET', `/api/mpesa/query/${stk.body.CheckoutRequestID}`, { token: tToken });
+      assert.equal(r.body.status, 'FAILED');
+      assert.equal((await paymentsFor(l.id)).length, 0);
+    } finally { clearTest(); }
+  });
+
+  test('a simulated payment cannot complete once test mode is switched off', async () => {
+    process.env.PAYMENT_TEST_MODE = 'true';
+    const { l, inv, tToken } = await world();
+    const stk = await call('POST', '/api/mpesa/stk-push', { token: tToken, body: { invoiceId: inv.id, phone: '0722000111' } });
+    await backdate(stk.body.CheckoutRequestID);
+    clearTest();
+    const r = await call('GET', `/api/mpesa/query/${stk.body.CheckoutRequestID}`, { token: tToken });
+    assert.equal(r.body.status, 'FAILED');
+    assert.equal((await paymentsFor(l.id)).length, 0);
+  });
+
+  test('the licence can be activated by a simulated payment (landlord only)', async () => {
+    process.env.PAYMENT_TEST_MODE = 'true';
+    try {
+      const l = await seedLandlord({ subscriptionStatus: 'Expired', subscriptionPaid: false, subscriptionExpiry: '2020-01-01' });
+      const lToken = await tokenFor(l, 'landlord');
+      const stk = await call('POST', '/api/mpesa/subscription-stk-push', { token: lToken, body: { phone: '0712000001' } });
+      assert.equal(stk.status, 200, JSON.stringify(stk.body));
+      await backdate(stk.body.CheckoutRequestID);
+      const r = await call('GET', `/api/mpesa/query/${stk.body.CheckoutRequestID}`, { token: lToken });
+      assert.equal(r.body.status, 'COMPLETED', JSON.stringify(r.body));
+      const after = await getStore().get<any>(COLLECTIONS.LANDLORDS, l.id);
+      assert.equal(after.subscriptionStatus, 'Active');
+      // tenants still cannot start a subscription payment
+      const { tToken } = await world();
+      const t = await call('POST', '/api/mpesa/subscription-stk-push', { token: tToken, body: { phone: '0722000111' } });
+      assert.ok(t.status === 403 || t.status === 401);
+    } finally { clearTest(); }
+  });
+
+  test('a TEST bank reference goes through the inbound pipeline: partial amount, then no double use', async () => {
+    process.env.PAYMENT_TEST_MODE = 'true';
+    try {
+      const { l, inv, tToken } = await world();
+      const v1 = await call('POST', '/api/banks/verify-transaction', { token: tToken, body: { bank: 'equity', reference: 'test-2500-a1', invoiceId: inv.id } });
+      assert.equal(v1.status, 200, JSON.stringify(v1.body));
+      assert.equal(v1.body.status, 'verified');
+      let pays = await paymentsFor(l.id);
+      assert.equal(pays.length, 1);
+      assert.equal(pays[0].amount, 2500);
+      assert.equal(pays[0].verificationSource, 'test-mode');
+      assert.equal((await getStore().get<any>(COLLECTIONS.INVOICES, inv.id)).amountPaid, 2500);
+
+      // same reference again: shows the existing receipt, never posts again
+      await call('POST', '/api/banks/verify-transaction', { token: tToken, body: { bank: 'equity', reference: 'TEST-2500-A1', invoiceId: inv.id } });
+      assert.equal((await paymentsFor(l.id)).length, 1);
+
+      // another tenant cannot reuse that reference
+      const l2 = await seedLandlord();
+      const { tenant: t2 } = await seedUnitAndTenant(l2, 'Z9');
+      const inv2 = await seedInvoice(l2, t2);
+      const t2Token = await tokenFor(t2, 'tenant');
+      const reuse = await call('POST', '/api/banks/verify-transaction', { token: t2Token, body: { bank: 'equity', reference: 'TEST-2500-A1', invoiceId: inv2.id } });
+      assert.notEqual(reuse.body.status, 'verified');
+      assert.equal((await paymentsFor(l2.id)).length, 0);
+
+      // a TEST reference with no amount pays the remaining balance
+      const v3 = await call('POST', '/api/banks/verify-transaction', { token: tToken, body: { bank: 'kcb', reference: 'TESTFULL01', invoiceId: inv.id } });
+      assert.equal(v3.body.status, 'verified', JSON.stringify(v3.body));
+      pays = await paymentsFor(l.id);
+      assert.equal(pays.length, 2);
+      assert.equal((await getStore().get<any>(COLLECTIONS.INVOICES, inv.id)).status, 'Paid');
+    } finally { clearTest(); }
+  });
+
+  test('health tells the app it is in test mode', async () => {
+    process.env.PAYMENT_TEST_MODE = 'true';
+    try { assert.equal((await call('GET', '/api/health')).body.testMode, true); } finally { clearTest(); }
+  });
+
+  test('the server refuses to start in test mode next to live payment credentials', () => {
+    const prod = { NODE_ENV: 'production', LINK_SIGNING_SECRET: 'x'.repeat(40), APP_URL: 'https://app.example.com', DATA_STORE: 'firestore' };
+    assert.doesNotThrow(() => assertProductionConfig({ ...prod, PAYMENT_TEST_MODE: 'true' }));
+    assert.doesNotThrow(() => assertProductionConfig({ ...prod, PAYMENT_TEST_MODE: 'true', MPESA_ENVIRONMENT: 'sandbox' }));
+    assert.throws(() => assertProductionConfig({ ...prod, PAYMENT_TEST_MODE: 'true', MPESA_ENVIRONMENT: 'production' }), /test mode is unsafe/);
+    assert.throws(() => assertProductionConfig({ ...prod, PAYMENT_TEST_MODE: 'true', MPESA_ENVIRONMENT: 'live' }), /test mode is unsafe/);
+    assert.throws(() => assertProductionConfig({ ...prod, PAYMENT_TEST_MODE: 'true', JENGA_API_KEY: 'abc' }), /live bank credentials/);
+    assert.throws(() => assertProductionConfig({ ...prod, PAYMENT_TEST_MODE: 'TRUE', KCB_WEBHOOK_HMAC_SECRET: 'abc' }), /live bank credentials/);
+    // also in development: test data must not be mixed with real credentials
+    assert.throws(() => assertProductionConfig({ NODE_ENV: 'development', PAYMENT_TEST_MODE: 'true', COOP_CONSUMER_SECRET: 'abc' }), /live bank credentials/);
+    // empty values are not credentials; and without test mode nothing changes
+    assert.doesNotThrow(() => assertProductionConfig({ ...prod, PAYMENT_TEST_MODE: 'true', JENGA_API_KEY: '  ' }));
+    assert.doesNotThrow(() => assertProductionConfig({ ...prod, MPESA_ENVIRONMENT: 'production', JENGA_API_KEY: 'abc' }));
+  });
+  void flush;
+});
+
 // restore console
 import { after } from 'node:test';
 after(() => { console.log = realLog; });

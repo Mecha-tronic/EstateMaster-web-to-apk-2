@@ -2,6 +2,7 @@
  * Registers every API route on an Express-compatible app (or the fake router used in tests).
  */
 import { App } from './http.js';
+import { isTestMode } from './config.js';
 import { registerAuthRoutes } from './authRoutes.js';
 import { registerAccountRoutes } from './accountRoutes.js';
 import { registerBillingRoutes } from './billingRoutes.js';
@@ -44,7 +45,7 @@ export function registerAllRoutes(app: App) {
   const deps = buildBankDeps();
   // apiVersion lets the mobile app tell this server apart from the older, unauthenticated EstateMaster server
   // (whose /api/health looked identical) instead of reporting "connected" and then failing at sign-in.
-  app.get('/api/health', (_req: any, res: any) => res.json({ status: 'ok', service: 'estatemaster', apiVersion: 2, time: new Date().toISOString() }));
+  app.get('/api/health', (_req: any, res: any) => res.json({ status: 'ok', service: 'estatemaster', apiVersion: 2, testMode: isTestMode(), time: new Date().toISOString() }));
   registerAuthRoutes(app);
   registerAccountRoutes(app);
   registerBillingRoutes(app);

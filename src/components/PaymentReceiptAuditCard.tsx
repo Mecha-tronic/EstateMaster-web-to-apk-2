@@ -11,7 +11,8 @@ const VIA_LABEL: Record<string, string> = {
   'bank-api-query': 'Live bank transaction query',
   'mpesa-daraja': 'Safaricom Daraja confirmation',
   'statement-reconciliation': 'Bank statement reconciliation',
-  'manual-landlord': 'Entered manually by landlord (not bank-verified)'
+  'manual-landlord': 'Entered manually by landlord (not bank-verified)',
+  'test-mode': 'TEST MODE: simulated payment, no real money was received'
 };
 const MATCH_LABEL: Record<string, string> = {
   'invoice-reference': 'Invoice reference in narration',

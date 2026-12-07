@@ -166,6 +166,19 @@ export async function testServerConnection(targetUrl?: string): Promise<ServerSt
   }
 }
 
+/** True when the server is running in PAYMENT_TEST_MODE (payments simulated, no real money). Never throws. */
+export async function fetchServerTestMode(): Promise<boolean> {
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), SERVER_WAKE_TIMEOUT_MS);
+    const res = await fetch(`${getApiBaseUrl()}/api/health`, { cache: 'no-store', signal: ctl.signal });
+    clearTimeout(timer);
+    if (!res.ok) return false;
+    const d: any = await res.json().catch(() => null);
+    return Boolean(d && d.status === 'ok' && d.testMode === true);
+  } catch { return false; }
+}
+
 /** Host name of the server the app is currently talking to (empty when it uses the page's own origin). */
 function currentServerHost(): string {
   try {

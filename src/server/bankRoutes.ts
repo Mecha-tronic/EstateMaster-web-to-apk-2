@@ -12,6 +12,7 @@
  *   GET  /api/banks/subscription-instructions  How a landlord pays the platform subscription by bank
  */
 import crypto from 'crypto';
+import { isTestMode } from './config.js';
 import { getStore } from './store.js';
 import { COLLECTIONS } from './db.js';
 import {
@@ -212,7 +213,9 @@ export async function routeInboundCredit(
             ? { tenantId: match.suggestion.invoice.tenantId, tenantName: match.suggestion.invoice.tenantName, unitNumber: match.suggestion.invoice.unitNumber, confidence: match.suggestion.confidence }
             : undefined
         },
-    { verifiedVia: txn.bank === 'mpesa' ? 'mpesa-daraja' : 'bank-webhook', signatureVerified: meta.signatureVerified }
+    txn.origin === 'test'
+      ? { verifiedVia: 'test-mode', signatureVerified: false, notes: 'TEST MODE: simulated bank deposit. No real money was received.' }
+      : { verifiedVia: txn.bank === 'mpesa' ? 'mpesa-daraja' : 'bank-webhook', signatureVerified: meta.signatureVerified }
   );
 
   await writeWebhookAudit({
@@ -546,6 +549,21 @@ export function registerBankRoutes(app: App, deps: BankRouteDeps) {
           if (!(paid && paid.invoiceId === invoice.id && paid.tenantId === invoice.tenantId)) {
             return res.status(409).json({ error: 'This invoice is already settled (fully paid or rolled into a newer invoice).' });
           }
+        }
+
+        // TEST MODE only: a reference starting with TEST stands in for a bank deposit that "arrived". It is pushed through
+        // the same inbound pipeline a real bank notification uses (matching, posting or queueing, duplicate protection),
+        // then the normal verification below finds it. TEST-2500-X pays KSh 2,500; any other TEST reference pays the balance.
+        if (isTestMode() && reference.startsWith('TEST')) {
+          const claimed = /^TEST-(\d{1,9})(?:-|$)/.exec(reference);
+          const testAmount = claimed ? Number(claimed[1]) : remainingBalance(invoice);
+          if (!(testAmount >= 1)) return res.status(400).json({ error: 'TEST MODE: enter an amount of at least KSh 1, for example TEST-2500-A1.' });
+          const testTxn: NormalizedBankTxn = {
+            bank: bank as NormalizedBankTxn['bank'], reference, amount: testAmount, currency: 'KES', direction: 'credit', status: 'success', channel: 'TEST',
+            narration: `TEST MODE deposit ${invoice.invoiceNumber}`, customerReference: invoice.paymentReference || invoice.invoiceNumber,
+            transactionDate: new Date().toISOString(), origin: 'test'
+          };
+          await routeInboundCredit(testTxn, deps, { ip: clientIp(req), authMethods: ['test-mode'], signatureVerified: false, req });
         }
 
         const now = new Date().toISOString();
