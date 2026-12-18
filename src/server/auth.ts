@@ -381,6 +381,10 @@ const PUBLIC_ROUTES: Array<{ method: string; pattern: RegExp }> = [
   { method: 'POST', pattern: /^\/api\/(mpesa|payments)\/callback\/[A-Za-z0-9_\-]{8,200}$/ },
   { method: 'POST', pattern: /^\/api\/mpesa\/subscription-callback\/[A-Za-z0-9_\-]{8,200}$/ },
   { method: 'POST', pattern: /^\/api\/mpesa\/c2b\/(validation|confirmation)\/[A-Za-z0-9_\-]{8,200}$/ },
+  // Per-landlord M-Pesa callbacks (path = landlord id + that landlord's derived secret). The paths avoid the word
+  // "mpesa" because Safaricom rejects registered C2B URLs that contain it.
+  { method: 'POST', pattern: /^\/api\/pay\/stk\/[A-Za-z0-9_\-]{6,80}\/[A-Za-z0-9]{16,80}$/ },
+  { method: 'POST', pattern: /^\/api\/pay\/c2b\/[A-Za-z0-9_\-]{6,80}\/[A-Za-z0-9]{16,80}\/(validation|confirmation)$/ },
   { method: 'POST', pattern: /^\/api\/banks\/(equity|kcb|coop|pesalink)\/callback$/ },
   // Signed, expiring links embedded in emails (verified inside the handlers).
   { method: 'GET', pattern: /^\/api\/tenants\/[^/]+\/statement-pdf$/ },

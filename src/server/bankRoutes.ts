@@ -184,12 +184,24 @@ async function tryHandleSubscriptionCredit(
 export async function routeInboundCredit(
   txn: NormalizedBankTxn,
   deps: BankRouteDeps,
-  meta: { ip: string; authMethods?: string[]; payloadHash?: string; signatureVerified: boolean; req: any }
+  meta: {
+    ip: string; authMethods?: string[]; payloadHash?: string; signatureVerified: boolean; req: any;
+    /**
+     * Set when the credit arrived on ONE landlord's own paybill/till (per-landlord C2B URL). The deposit then belongs to
+     * that landlord only: it is matched solely against their invoices, queued only in their queue, and can never be
+     * treated as a licence payment (the licence is paid to the platform's own account, not to a landlord's).
+     */
+    ownerLandlordId?: string;
+  }
 ): Promise<string> {
   const ctxData = await loadMatchingContext();
+  if (meta.ownerLandlordId) {
+    if (!txn.creditAccount) throw new Error('A landlord-scoped credit needs its credited account.');
+    ctxData.matchLandlords = [{ id: meta.ownerLandlordId, mpesaPaybill: txn.creditAccount }];
+  }
 
-  // 1. Landlord subscription deposits
-  const sub = await tryHandleSubscriptionCredit(txn, ctxData.landlords);
+  // 1. Landlord subscription deposits (platform account only)
+  const sub = meta.ownerLandlordId ? { handled: false } as { handled: boolean; outcome?: string; landlord?: Landlord } : await tryHandleSubscriptionCredit(txn, ctxData.landlords);
   if (sub.handled) {
     await writeWebhookAudit({ provider: txn.bank, reference: txn.reference, outcome: sub.outcome, amount: txn.amount, ip: meta.ip, authMethods: meta.authMethods, payloadHash: meta.payloadHash });
     if (sub.outcome === 'subscription-activated' && sub.landlord && deps.onSubscriptionActivated) {
@@ -215,7 +227,9 @@ export async function routeInboundCredit(
         },
     txn.origin === 'test'
       ? { verifiedVia: 'test-mode', signatureVerified: false, notes: 'TEST MODE: simulated bank deposit. No real money was received.' }
-      : { verifiedVia: txn.bank === 'mpesa' ? 'mpesa-daraja' : 'bank-webhook', signatureVerified: meta.signatureVerified }
+      : txn.origin === 'sandbox'
+        ? { verifiedVia: 'mpesa-sandbox', signatureVerified: meta.signatureVerified, notes: 'SAFARICOM SANDBOX: simulated M-Pesa payment. No real money was received.' }
+        : { verifiedVia: txn.bank === 'mpesa' ? 'mpesa-daraja' : 'bank-webhook', signatureVerified: meta.signatureVerified }
   );
 
   await writeWebhookAudit({

@@ -102,7 +102,9 @@ export const FinancialAuditTrailModal: React.FC<FinancialAuditTrailModalProps> =
           <div>
             <span className="text-[10px] font-bold text-slate-400 uppercase block">Current Active Destination</span>
             <p className="font-bold text-slate-800">
-              {landlord.bankName || 'Kenyan Commercial Bank'} &bull; <span className="font-mono text-blue-700">{landlord.accountNumber || '0110293847561'}</span>
+              {landlord.accountNumber
+                ? <>{landlord.bankName || 'Bank'} &bull; <span className="font-mono text-blue-700">{landlord.accountNumber}</span></>
+                : 'No bank account saved'}
             </p>
           </div>
 

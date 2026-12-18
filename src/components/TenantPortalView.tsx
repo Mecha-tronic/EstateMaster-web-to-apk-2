@@ -310,15 +310,19 @@ export const TenantPortalView: React.FC<TenantPortalViewProps> = ({
 
   const activeLandlord = landlords.find((l) => l.id === currentTenant?.landlordId) || landlords[0];
 
-  const landlordMpesaTill = activeLandlord?.mpesaTillNumber || '781920';
-  const landlordMpesaPaybill = activeLandlord?.mpesaPaybill || '247247';
-  const landlordMpesaPhone = activeLandlord?.mpesaPhoneNumber || activeLandlord?.phone || '+254 712 345 678';
+  // Payment destinations are ONLY what the landlord saved. There are deliberately no sample/fallback numbers here:
+  // a made-up Paybill or account shown to a tenant could send real rent to a stranger.
+  const landlordMpesaTill = activeLandlord?.mpesaTillNumber || '';
+  const landlordMpesaPaybill = activeLandlord?.mpesaPaybill || '';
+  const landlordMpesaPhone = activeLandlord?.mpesaPhoneNumber || activeLandlord?.phone || '';
 
-  const landlordBankName = activeLandlord?.bankName || 'Equity Bank Kenya';
-  const landlordAccountName = activeLandlord?.accountName || activeLandlord?.companyName || activeLandlord?.name || 'Mwangi Premier Estates Ltd';
-  const landlordAccountNumber = activeLandlord?.accountNumber || '0110293847561';
-  const landlordBranchName = activeLandlord?.branchName || 'Kilimani Branch';
-  const landlordSwiftCode = activeLandlord?.swiftCode || 'EQBLKENX';
+  const landlordBankName = activeLandlord?.bankName || '';
+  const landlordAccountName = activeLandlord?.accountName || activeLandlord?.companyName || activeLandlord?.name || '';
+  const landlordAccountNumber = activeLandlord?.accountNumber || '';
+  const landlordBranchName = activeLandlord?.branchName || '';
+  const landlordSwiftCode = activeLandlord?.swiftCode || '';
+  /** True only when this landlord connected their own M-Pesa, so a prompt pays into the Paybill/Till shown above. */
+  const stkAvailable = Boolean(activeLandlord?.mpesaStkEnabled);
 
   // The server only sends this tenant's own records; matching is by id (never by name or e-mail).
   const tenantInvoices = invoices.filter((i) => i.tenantId === currentTenant?.id);
@@ -903,6 +907,12 @@ export const TenantPortalView: React.FC<TenantPortalViewProps> = ({
                     </div>
                   )}
 
+                  {!landlordMpesaTill && !landlordMpesaPaybill && (
+                    <p className="p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200 text-[11px]">
+                      Your landlord has not added an M-Pesa Paybill or Till yet. Please ask them, or pay by bank if bank details are shown.
+                    </p>
+                  )}
+
                   <div className="flex items-center justify-between bg-slate-950 p-2.5 rounded-lg border border-slate-800">
                     <div>
                       <span className="text-slate-400 block text-[10px]">Account Reference:</span>
@@ -921,6 +931,13 @@ export const TenantPortalView: React.FC<TenantPortalViewProps> = ({
 
               {/* BANK TRANSFER CHANNEL */}
               {(() => {
+                if (!landlordAccountNumber) {
+                  return (
+                    <div className="bg-slate-900/90 border border-slate-700 rounded-xl p-4 text-slate-300 text-[11px]">
+                      Your landlord has not added bank details yet. Please pay by M-Pesa, or ask your landlord for their bank account.
+                    </div>
+                  );
+                }
                 const matchedBank = getBankByNameOrId(landlordBankName);
                 return (
                   <div className="bg-slate-900/90 border border-blue-500/30 rounded-xl p-4 space-y-3">
@@ -1147,13 +1164,14 @@ export const TenantPortalView: React.FC<TenantPortalViewProps> = ({
                           <button
                             type="button"
                             onClick={() => handleCopy(targetLandlord?.mpesaTillNumber || landlordMpesaTill, 'Till')}
-                            className="text-[10px] text-emerald-600 hover:underline flex items-center gap-0.5 font-bold"
+                            disabled={!(targetLandlord?.mpesaTillNumber || landlordMpesaTill)}
+                            className="text-[10px] text-emerald-600 hover:underline flex items-center gap-0.5 font-bold disabled:opacity-40"
                           >
                             <Copy className="w-2.5 h-2.5" /> Copy Till
                           </button>
                         </p>
-                        <p className="text-slate-600">Till Number: <strong className="text-slate-900 font-mono">{targetLandlord?.mpesaTillNumber || landlordMpesaTill}</strong></p>
-                        <p className="text-slate-600">Paybill: <strong className="text-slate-900 font-mono">{targetLandlord?.mpesaPaybill || landlordMpesaPaybill}</strong></p>
+                        <p className="text-slate-600">Till Number: <strong className="text-slate-900 font-mono">{targetLandlord?.mpesaTillNumber || landlordMpesaTill || 'Not provided'}</strong></p>
+                        <p className="text-slate-600">Paybill: <strong className="text-slate-900 font-mono">{targetLandlord?.mpesaPaybill || landlordMpesaPaybill || 'Not provided'}</strong></p>
                         <p className="text-slate-500 text-[10px]">Account Ref: <strong className="text-slate-800">Unit {currentTenant.unitNumber}</strong></p>
                       </div>
 
@@ -1168,8 +1186,14 @@ export const TenantPortalView: React.FC<TenantPortalViewProps> = ({
                             <Copy className="w-2.5 h-2.5" /> Copy A/C
                           </button>
                         </p>
-                        <p className="text-slate-600">{targetLandlord?.bankName || landlordBankName} &bull; <strong className="text-slate-900 font-mono">{targetLandlord?.accountNumber || landlordAccountNumber}</strong></p>
-                        <p className="text-slate-600">A/C Name: <strong className="text-slate-800">{targetLandlord?.accountName || landlordAccountName}</strong></p>
+                        {(targetLandlord?.accountNumber || landlordAccountNumber) ? (
+                          <>
+                            <p className="text-slate-600">{targetLandlord?.bankName || landlordBankName} &bull; <strong className="text-slate-900 font-mono">{targetLandlord?.accountNumber || landlordAccountNumber}</strong></p>
+                            <p className="text-slate-600">A/C Name: <strong className="text-slate-800">{targetLandlord?.accountName || landlordAccountName}</strong></p>
+                          </>
+                        ) : (
+                          <p className="text-slate-500">Not provided by your landlord yet.</p>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1631,6 +1655,17 @@ export const TenantPortalView: React.FC<TenantPortalViewProps> = ({
                 const entered = parseFloat(payAmountInput);
                 const amount = !isNaN(entered) && entered > 0 ? entered : due;
                 const tooMuch = amount > due;
+                if (!stkAvailable) {
+                  return (
+                    <div className="bg-amber-50 border border-amber-300 rounded-xl p-3.5 space-y-2 text-xs text-amber-950">
+                      <strong className="font-bold flex items-center gap-1.5"><Smartphone className="w-4 h-4" /> M-Pesa prompt is not switched on by your landlord</strong>
+                      <p>
+                        Please pay to the {landlordMpesaPaybill ? <>Paybill <strong className="font-mono">{landlordMpesaPaybill}</strong> (account <strong className="font-mono">{payingInvoice.paymentReference || `Unit ${currentTenant.unitNumber}`}</strong>)</> : landlordMpesaTill ? <>Till <strong className="font-mono">{landlordMpesaTill}</strong></> : 'M-Pesa number your landlord gives you'} or by bank,
+                        then keep your M-Pesa confirmation code. Use the bank / direct settlement tab to verify a payment.
+                      </p>
+                    </div>
+                  );
+                }
                 return (
                   <div className="bg-emerald-50/90 border border-emerald-300 rounded-xl p-3.5 space-y-3">
                     <div className="flex items-center justify-between">

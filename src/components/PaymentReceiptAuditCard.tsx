@@ -12,7 +12,8 @@ const VIA_LABEL: Record<string, string> = {
   'mpesa-daraja': 'Safaricom Daraja confirmation',
   'statement-reconciliation': 'Bank statement reconciliation',
   'manual-landlord': 'Entered manually by landlord (not bank-verified)',
-  'test-mode': 'TEST MODE: simulated payment, no real money was received'
+  'test-mode': 'TEST MODE: simulated payment, no real money was received',
+  'mpesa-sandbox': 'SAFARICOM SANDBOX: simulated payment, no real money was received'
 };
 const MATCH_LABEL: Record<string, string> = {
   'invoice-reference': 'Invoice reference in narration',

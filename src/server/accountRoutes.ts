@@ -24,6 +24,8 @@ import {
 } from '../lib/security.js';
 import { displayPhone, isValidKenyanPhone, requireActiveSubscription, validImageUrl, isSubscriptionActive } from './guards.js';
 import { makePaymentReference, subscriptionReferenceFor } from './bankRoutes.js';
+import { rentStkAvailable } from './daraja.js';
+import { isTestMode } from './config.js';
 import { welcomeEmailHtml } from './templates.js';
 import { remainingBalance } from '../lib/bankService.js';
 import type { FinancialAuditEntry, Invoice, Landlord, Property, Quote, Tenant, Unit } from '../types.js';
@@ -78,7 +80,8 @@ export function registerAccountRoutes(app: App) {
     if (auth.role === 'landlord') return res.json([sanitizeUserForClient(auth.user as Landlord)]);
     const lid = (auth.user as Tenant).landlordId;
     const l = lid ? await store().get<Landlord>(COLLECTIONS.LANDLORDS, lid) : undefined;
-    return res.json(l ? [landlordPaymentView(l)] : []);
+    // `mpesaStkEnabled`: this landlord has connected their OWN M-Pesa, so a prompt pays into the Paybill/Till shown here.
+    return res.json(l ? [{ ...landlordPaymentView(l), mpesaStkEnabled: await rentStkAvailable(l.id, isTestMode()) }] : []);
   }));
 
   app.post(

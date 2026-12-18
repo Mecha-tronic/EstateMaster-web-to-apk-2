@@ -683,17 +683,19 @@ export function generateInvoicePdf(options: InvoicePdfOptions): Promise<Buffer> 
         .fillColor(textDark)
         .text('M-Pesa Mobile Money:', 50, currentY + 24);
 
-      const paybillText = options.landlordPaybill || '247247';
-      const accountText = `Unit ${options.unitNumber || options.invoice.unitNumber || '101'}`;
-      doc
-        .font('Helvetica')
-        .fontSize(8)
-        .fillColor(textMuted)
-        .text(`Paybill Business No: ${paybillText}`, 50, currentY + 38)
-        .text(`Account No: ${accountText}`, 50, currentY + 50);
-
+      // Only what the landlord actually saved is printed. A sample Paybill here could send a tenant's rent to a stranger.
+      const unitForAccount = options.unitNumber || options.invoice.unitNumber;
+      doc.font('Helvetica').fontSize(8).fillColor(textMuted);
+      if (options.landlordPaybill) {
+        doc
+          .text(`Paybill Business No: ${options.landlordPaybill}`, 50, currentY + 38)
+          .text(`Account No: ${unitForAccount ? `Unit ${unitForAccount}` : ''}`, 50, currentY + 50);
+      }
       if (options.landlordTill) {
-        doc.text(`Buy Goods Till No: ${options.landlordTill}`, 50, currentY + 62);
+        doc.text(`Buy Goods Till No: ${options.landlordTill}`, 50, currentY + (options.landlordPaybill ? 62 : 38));
+      }
+      if (!options.landlordPaybill && !options.landlordTill) {
+        doc.text('Not provided. Please ask your landlord.', 50, currentY + 38);
       }
 
       // Bank Column
@@ -703,13 +705,15 @@ export function generateInvoicePdf(options: InvoicePdfOptions): Promise<Buffer> 
         .fillColor(textDark)
         .text('Bank Wire Transfer:', 305, currentY + 24);
 
-      doc
-        .font('Helvetica')
-        .fontSize(8)
-        .fillColor(textMuted)
-        .text(`Bank: ${options.bankName || 'Equity Bank Kenya'}`, 305, currentY + 38)
-        .text(`A/C Name: ${options.accountName || options.companyName || options.landlordName || 'EstateMaster Rent'}`, 305, currentY + 50)
-        .text(`A/C No: ${options.accountNumber || '0110293847561'}`, 305, currentY + 62);
+      doc.font('Helvetica').fontSize(8).fillColor(textMuted);
+      if (options.accountNumber) {
+        doc
+          .text(`Bank: ${options.bankName || ''}`, 305, currentY + 38)
+          .text(`A/C Name: ${options.accountName || options.companyName || options.landlordName || ''}`, 305, currentY + 50)
+          .text(`A/C No: ${options.accountNumber}`, 305, currentY + 62);
+      } else {
+        doc.text('Not provided. Please ask your landlord.', 305, currentY + 38);
+      }
 
       currentY += 92;
 

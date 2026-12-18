@@ -747,13 +747,14 @@ describe('M-Pesa callbacks', () => {
     for (const p of ['/api/mpesa/simulate-approval', '/api/payments/simulate-mpesa', '/api/mpesa/simulate']) assert.equal((await call('POST', p, { token: tok, body: {} })).status, 404);
   });
 
-  test('STK push is refused cleanly when Daraja is not configured', async () => {
+  test('a rent prompt is refused cleanly when the landlord has not connected their own M-Pesa (never falls back to a platform shortcode)', async () => {
     const l = await seedLandlord();
     const a = await seedUnitAndTenant(l, 'A101');
     const inv = await seedInvoice(l, a.tenant);
     const tok = await tokenFor(a.tenant, 'tenant');
     const r = await call('POST', '/api/mpesa/stk-push', { token: tok, body: { invoiceId: inv.id, phone: '0722000111' } });
-    assert.ok([502, 503].includes(r.status), `got ${r.status}`);
+    assert.equal(r.status, 409, `got ${r.status}`);
+    assert.equal(r.body.code, 'LANDLORD_MPESA_NOT_CONNECTED');
     assert.equal((await paymentsFor(l.id)).length, 0);
   });
 
@@ -852,7 +853,7 @@ describe('payment test mode (no real money, real ledger)', () => {
     flush();
     const { l, inv, tToken } = await world();
     const stk = await call('POST', '/api/mpesa/stk-push', { token: tToken, body: { invoiceId: inv.id, phone: '0722000111' } });
-    assert.equal(stk.status, 503);
+    assert.equal(stk.status, 409); // no simulation: the landlord has no connected M-Pesa
     const v = await call('POST', '/api/banks/verify-transaction', { token: tToken, body: { bank: 'equity', reference: 'TEST-5000-A1', invoiceId: inv.id } });
     assert.notEqual(v.body.status, 'verified');
     assert.equal((await paymentsFor(l.id)).length, 0);
@@ -994,6 +995,295 @@ describe('payment test mode (no real money, real ledger)', () => {
     assert.doesNotThrow(() => assertProductionConfig({ ...prod, MPESA_ENVIRONMENT: 'production', JENGA_API_KEY: 'abc' }));
   });
   void flush;
+});
+
+// =============================================================================================
+// Per-landlord M-Pesa: rent goes to the invoice owner's OWN paybill / till, with their own keys
+// =============================================================================================
+describe('per-landlord M-Pesa collection', () => {
+  const SECRETS = { consumerSecret: 'consumer-secret-AAAA1111', passkey: 'passkey-BBBB2222-secret' };
+  const savedEnv: Record<string, string | undefined> = {};
+  const setEnv = (k: string, v: string | undefined) => { if (!(k in savedEnv)) savedEnv[k] = process.env[k]; if (v === undefined) delete process.env[k]; else process.env[k] = v; };
+  let restoreFetch: (() => void) | null = null;
+  let calls: Array<{ url: string; method: string; headers: Record<string, string>; body: any }> = [];
+  let stkCounter = 0;
+  const pathOf = (u: string) => new URL(u).pathname;
+
+  function installDaraja() {
+    calls = [];
+    const real = globalThis.fetch;
+    const reply = (status: number, b: any) => new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json' } });
+    globalThis.fetch = (async (url: any, init: any = {}) => {
+      const u = String(url);
+      const headers = Object.fromEntries(Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)]));
+      const parsed = init.body ? JSON.parse(init.body) : undefined;
+      calls.push({ url: u, method: init.method || 'GET', headers, body: parsed });
+      if (u.includes('/oauth/v1/generate')) {
+        const key = Buffer.from((headers.authorization || '').replace('Basic ', ''), 'base64').toString().split(':')[0];
+        return key.startsWith('GOODKEY') ? reply(200, { access_token: `tok-${key}`, expires_in: '3599' }) : reply(400, { errorMessage: 'Bad request' });
+      }
+      if (u.includes('/stkpush/v1/processrequest')) { stkCounter++; return reply(200, { MerchantRequestID: `mr-${stkCounter}`, CheckoutRequestID: `ws_CO_${stkCounter}_${Date.now()}`, ResponseCode: '0', ResponseDescription: 'Success', CustomerMessage: 'Success' }); }
+      if (u.includes('/stkpushquery/')) return reply(200, { ResponseCode: '0', ResultCode: '0', ResultDesc: 'The service request is processed successfully.' });
+      if (u.includes('registerurl')) return reply(200, { ResponseCode: '0', ResponseDescription: 'Success' });
+      return reply(404, {});
+    }) as any;
+    restoreFetch = () => { globalThis.fetch = real; };
+  }
+
+  beforeEach(() => {
+    setEnv('APP_URL', 'https://app.example.com');
+    setEnv('PAYMENT_TEST_MODE', undefined);
+    installDaraja();
+  });
+  const restoreEnv = () => { for (const k of Object.keys(savedEnv)) { const v = savedEnv[k]; if (v === undefined) delete process.env[k]; else process.env[k] = v; delete savedEnv[k]; } };
+  after(() => { restoreFetch?.(); restoreFetch = null; restoreEnv(); });
+  // every test puts fetch and the environment back, so nothing leaks into the next one
+  const t = (name: string, fn: () => Promise<void>) => test(name, async () => { try { await fn(); } finally { restoreFetch?.(); restoreFetch = null; restoreEnv(); } });
+
+  const keyFor = (l: any) => `GOODKEY-${l.id.slice(-6)}`;
+  async function landlordWithTenant(paybill: string, unit = 'A1', over: Record<string, any> = {}) {
+    const l = await seedLandlord({ mpesaPaybill: paybill, ...over });
+    const { tenant } = await seedUnitAndTenant(l, unit);
+    const inv = await seedInvoice(l, tenant);
+    return { l, tenant, inv, lTok: await tokenFor(l, 'landlord'), tTok: await tokenFor(tenant, 'tenant') };
+  }
+  const connect = (w: { l: any; lTok: string }, over: Record<string, any> = {}) =>
+    call('POST', '/api/mpesa/my-connection', { token: w.lTok, body: { environment: 'production', kind: 'paybill', shortcode: w.l.mpesaPaybill, consumerKey: keyFor(w.l), ...SECRETS, confirmationPassword: PW, ...over } });
+  const stk = (tTok: string, invId: string) => call('POST', '/api/mpesa/stk-push', { token: tTok, body: { invoiceId: invId, phone: '0722000111' } });
+  const lastCall = (frag: string) => [...calls].reverse().find((c) => c.url.includes(frag));
+  const stkCb = (checkoutId: string, o: { amount: number; receipt: string }) => ({
+    Body: { stkCallback: { MerchantRequestID: 'm', CheckoutRequestID: checkoutId, ResultCode: 0, ResultDesc: 'The service request is processed successfully.',
+      CallbackMetadata: { Item: [{ Name: 'Amount', Value: o.amount }, { Name: 'MpesaReceiptNumber', Value: o.receipt }, { Name: 'TransactionDate', Value: 20261028115403 }, { Name: 'PhoneNumber', Value: 254722000111 }] } } }
+  });
+
+  t('connecting needs re-authentication, a matching profile number and keys Safaricom accepts; secrets never come back out', async () => {
+    const w = await landlordWithTenant('111111');
+    const noAuth = await connect(w, { confirmationPassword: undefined });
+    assert.equal(noAuth.status, 403); assert.equal(noAuth.body.requiresVerification, true);
+    assert.equal((await connect(w, { confirmationPassword: 'wrong-password-123' })).status, 403);
+    assert.equal((await call('POST', '/api/mpesa/my-connection', { token: w.tTok, body: {} })).status, 403, 'a tenant cannot connect anything');
+    const mismatch = await connect(w, { shortcode: '333333' });
+    assert.equal(mismatch.status, 400); assert.match(mismatch.body.error, /111111/);
+    const badKeys = await connect(w, { consumerKey: 'BADKEY-000000' });
+    assert.equal(badKeys.status, 400);
+    assert.equal(await getStore().get(COLLECTIONS.MPESA_CREDENTIALS, w.l.id), undefined, 'nothing is saved for keys Safaricom rejected');
+
+    const ok = await connect(w);
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    assert.equal(ok.body.connected, true); assert.equal(ok.body.partyB, '111111');
+
+    const stored: any = await getStore().get(COLLECTIONS.MPESA_CREDENTIALS, w.l.id);
+    assert.match(stored.sealed, /^v1\./);
+    const everything = [JSON.stringify(ok.body), JSON.stringify(stored),
+      JSON.stringify((await call('GET', '/api/mpesa/my-connection', { token: w.lTok })).body),
+      JSON.stringify((await call('GET', '/api/landlords', { token: w.lTok })).body),
+      JSON.stringify((await call('GET', '/api/landlords', { token: w.tTok })).body),
+      JSON.stringify((await call('GET', '/api/mpesa/config-status', { token: w.tTok })).body)].join('\n');
+    for (const secret of [SECRETS.consumerSecret, SECRETS.passkey, keyFor(w.l)]) assert.equal(everything.includes(secret), false, `leaked ${secret}`);
+    assert.equal((await call('GET', '/api/mpesa/my-connection', { token: w.tTok })).status, 403);
+    const audit = (await getStore().get<any>(COLLECTIONS.LANDLORDS, w.l.id))!.financialAuditTrail;
+    assert.match(audit[0].summary, /111111/);
+  });
+
+  t('two landlords can never collect into the same number', async () => {
+    const a = await landlordWithTenant('111111', 'A1');
+    const b = await landlordWithTenant('111111', 'B1'); // squatting on the same profile number (seeded directly)
+    assert.equal((await connect(a)).status, 200);
+    const r = await connect(b);
+    assert.equal(r.status, 409);
+  });
+
+  t('rent prompts use the invoice owner\'s own shortcode, keys and callback - never the platform shortcode or another landlord', async () => {
+    setEnv('MPESA_CONSUMER_KEY', 'GOODKEY-PLATFORM'); setEnv('MPESA_CONSUMER_SECRET', 'platform-secret-0000'); setEnv('MPESA_PASSKEY', 'platform-passkey-0000');
+    setEnv('MPESA_SHORTCODE', '999999'); setEnv('MPESA_ENVIRONMENT', 'production');
+    const a = await landlordWithTenant('111111', 'A1');
+    const b = await landlordWithTenant('222222', 'B1');
+    assert.equal((await connect(a)).status, 200);
+    assert.equal((await connect(b)).status, 200);
+
+    const ra = await stk(a.tTok, a.inv.id); assert.equal(ra.status, 200, JSON.stringify(ra.body));
+    const pa = lastCall('processrequest')!;
+    assert.equal(pa.body.BusinessShortCode, '111111'); assert.equal(pa.body.PartyB, '111111');
+    assert.equal(pa.body.TransactionType, 'CustomerPayBillOnline');
+    assert.equal(pa.headers.authorization, `Bearer tok-${keyFor(a.l)}`);
+    assert.ok(pathOf(pa.body.CallBackURL).startsWith(`/api/pay/stk/${a.l.id}/`));
+    assert.ok(!/mpesa|safaricom/i.test(pa.body.CallBackURL), 'Safaricom rejects registered URLs containing these words');
+
+    const rb = await stk(b.tTok, b.inv.id); assert.equal(rb.status, 200);
+    const pb = lastCall('processrequest')!;
+    assert.equal(pb.body.BusinessShortCode, '222222'); assert.equal(pb.body.PartyB, '222222');
+    assert.equal(pb.headers.authorization, `Bearer tok-${keyFor(b.l)}`);
+    assert.ok(calls.filter((c) => c.url.includes('processrequest')).every((c) => c.body.BusinessShortCode !== '999999'), 'rent never touches the platform shortcode');
+
+    // Even with a fully configured platform shortcode, a landlord who has NOT connected their own account gets no prompt at all.
+    const c = await landlordWithTenant('333333', 'C1');
+    const before = calls.filter((x) => x.url.includes('processrequest')).length;
+    const rc = await stk(c.tTok, c.inv.id);
+    assert.equal(rc.status, 409);
+    assert.equal(calls.filter((x) => x.url.includes('processrequest')).length, before, 'no request reached Safaricom');
+
+    // The licence fee is the one thing that DOES go to the platform shortcode, with the platform's keys.
+    setEnv('MPESA_CALLBACK_SECRET', 'mpesa-secret-0123456789abcdef');
+    const sub = await call('POST', '/api/mpesa/subscription-stk-push', { token: a.lTok, body: { phone: '0722000111' } });
+    assert.equal(sub.status, 200, JSON.stringify(sub.body));
+    const ps = lastCall('processrequest')!;
+    assert.equal(ps.body.BusinessShortCode, '999999');
+    assert.equal(ps.headers.authorization, 'Bearer tok-GOODKEY-PLATFORM');
+    assert.ok(ps.body.CallBackURL.includes('/api/mpesa/subscription-callback/'));
+  });
+
+  t('a till uses Buy Goods with the store number as shortcode and the till as the destination', async () => {
+    const w = await landlordWithTenant('111111', 'A1', { mpesaTillNumber: '654321' });
+    const r = await connect(w, { kind: 'till', tillNumber: '654321', shortcode: '700700' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal((await stk(w.tTok, w.inv.id)).status, 200);
+    const p = lastCall('processrequest')!;
+    assert.equal(p.body.TransactionType, 'CustomerBuyGoodsOnline');
+    assert.equal(p.body.BusinessShortCode, '700700'); assert.equal(p.body.PartyB, '654321');
+  });
+
+  t('confirmation: only that landlord\'s own callback URL completes their checkout, is verified with THEIR keys, and posts once', async () => {
+    const a = await landlordWithTenant('111111', 'A1');
+    const b = await landlordWithTenant('222222', 'B1');
+    await connect(a); await connect(b);
+    const started = await stk(a.tTok, a.inv.id);
+    const id = started.body.CheckoutRequestID;
+    const urlA = pathOf(lastCall('processrequest')!.body.CallBackURL);
+    await stk(b.tTok, b.inv.id);
+    const urlB = pathOf(lastCall('processrequest')!.body.CallBackURL);
+    const cb = stkCb(id, { amount: 50000, receipt: 'RCPA000001' });
+
+    assert.equal((await call('POST', urlA.replace(/[^/]+$/, 'f'.repeat(40)), { body: cb })).status, 403, 'wrong secret');
+    assert.equal((await call('POST', `/api/pay/stk/${a.l.id}/${urlB.split('/').pop()}`, { body: cb })).status, 403, "B's secret does not open A's door");
+    assert.equal((await call('POST', `/api/mpesa/callback/${process.env.MPESA_CALLBACK_SECRET}`, { body: cb })).status, 200);
+    assert.equal((await call('POST', urlB, { body: cb })).status, 200); // authentic for B, but this checkout is A's
+    assert.equal((await paymentsFor(a.l.id)).length + (await paymentsFor(b.l.id)).length, 0, 'none of the misdirected callbacks posted anything');
+
+    assert.equal((await call('POST', urlA, { body: cb })).status, 200);
+    const q = lastCall('stkpushquery')!;
+    assert.equal(q.body.BusinessShortCode, '111111');
+    assert.equal(q.headers.authorization, `Bearer tok-${keyFor(a.l)}`);
+    const pays = await paymentsFor(a.l.id);
+    assert.equal(pays.length, 1);
+    assert.equal(pays[0].verificationSource, 'mpesa-daraja');
+    assert.equal((await paymentsFor(b.l.id)).length, 0);
+    await call('POST', urlA, { body: cb });
+    assert.equal((await paymentsFor(a.l.id)).length, 1, 'replay posts nothing');
+    assert.equal((await getStore().get<any>(COLLECTIONS.INVOICES, b.inv.id))!.amountPaid, 0);
+  });
+
+  t('sandbox keys post payments that are clearly labelled as simulated', async () => {
+    const w = await landlordWithTenant('111111');
+    assert.equal((await connect(w, { environment: 'sandbox' })).status, 200);
+    const id = (await stk(w.tTok, w.inv.id)).body.CheckoutRequestID;
+    assert.match(lastCall('processrequest')!.url, /sandbox\.safaricom/);
+    await call('POST', pathOf(lastCall('processrequest')!.body.CallBackURL), { body: stkCb(id, { amount: 50000, receipt: 'SBX0000001' }) });
+    const p = (await paymentsFor(w.l.id))[0];
+    assert.equal(p.verificationSource, 'mpesa-sandbox');
+  });
+
+  t('a landlord\'s paybill confirmations: registered without the word "mpesa", only their own number counts, deposits never leak to another landlord, and can never buy a licence', async () => {
+    const a = await landlordWithTenant('111111', 'A1', { subscriptionStatus: 'Pending Payment', subscriptionPaid: false, subscriptionExpiry: '2020-01-01' });
+    const b = await landlordWithTenant('222222', 'B1');
+    await connect(a); await connect(b);
+    const reg = await call('POST', '/api/mpesa/my-connection/register-c2b', { token: a.lTok });
+    assert.equal(reg.status, 200, JSON.stringify(reg.body));
+    const rq = lastCall('registerurl')!;
+    assert.equal(rq.body.ShortCode, '111111'); assert.equal(rq.body.ResponseType, 'Completed');
+    assert.ok(!/mpesa|safaricom/i.test(rq.body.ConfirmationURL + rq.body.ValidationURL));
+    assert.ok(pathOf(rq.body.ConfirmationURL).startsWith(`/api/pay/c2b/${a.l.id}/`));
+    const conf = pathOf(rq.body.ConfirmationURL);
+    const c2b = (over: Record<string, any>) => ({ TransactionType: 'Pay Bill', TransID: `SGL${Math.random().toString(36).slice(2, 9).toUpperCase()}`, TransTime: '20261028115403', TransAmount: '50000.00', BusinessShortCode: '111111', BillRefNumber: a.inv.paymentReference, MSISDN: '254722000111', FirstName: 'JANE', ...over });
+
+    assert.equal((await call('POST', conf.replace(/[^/]+\/confirmation$/, `${'a'.repeat(40)}/confirmation`), { body: c2b({}) })).status, 403);
+    // (a stranger's phone number is used below so these deposits cannot match A's tenant by phone)
+    const stranger = { MSISDN: '254733999888' };
+    assert.equal((await call('POST', conf, { body: c2b({ BusinessShortCode: '222222', ...stranger }) })).status, 200);
+    assert.equal((await paymentsFor(a.l.id)).length, 0, "a credit to someone else's number is not accepted on this landlord's URL");
+
+    // A's URL, A's number, but B's tenant's reference: it must not settle B's invoice.
+    await call('POST', conf, { body: c2b({ BillRefNumber: b.inv.paymentReference, ...stranger }) });
+    assert.equal((await paymentsFor(b.l.id)).length, 0);
+    assert.equal((await getStore().get<any>(COLLECTIONS.INVOICES, b.inv.id))!.amountPaid, 0);
+    const queuedForB = (await getStore().list<any>(COLLECTIONS.UNACCOUNTED)).filter((u) => u.landlordId === b.l.id);
+    assert.equal(queuedForB.length, 0);
+
+    // A licence reference paid into the landlord's OWN paybill must not activate anything.
+    await call('POST', conf, { body: c2b({ TransAmount: '20000.00', BillRefNumber: subscriptionReferenceFor(a.l), ...stranger }) });
+    const after = (await getStore().get<any>(COLLECTIONS.LANDLORDS, a.l.id))!;
+    assert.equal(after.subscriptionStatus, 'Pending Payment'); assert.notEqual(after.subscriptionPaid, true);
+
+    // The genuine case works, once.
+    const good = c2b({ TransID: 'SGLGOOD001' });
+    assert.equal((await call('POST', conf, { body: good })).status, 200);
+    await call('POST', conf, { body: good });
+    const pays = await paymentsFor(a.l.id);
+    assert.equal(pays.length, 1); assert.equal(pays[0].invoiceId, a.inv.id);
+  });
+
+  t('if the number on the profile changes, prompts stop until it is reconnected (tenants are never shown one number and charged another)', async () => {
+    const w = await landlordWithTenant('111111');
+    await connect(w);
+    assert.equal((await stk(w.tTok, w.inv.id)).status, 200);
+    await getStore().update(COLLECTIONS.LANDLORDS, w.l.id, { mpesaPaybill: '555555' });
+    const r = await stk(w.tTok, w.inv.id);
+    assert.equal(r.status, 409);
+    assert.equal((await call('GET', '/api/mpesa/my-connection', { token: w.lTok })).body.problem, 'number-changed');
+    assert.equal((await call('GET', '/api/landlords', { token: w.tTok })).body[0].mpesaStkEnabled, false);
+  });
+
+  t('disconnecting needs re-authentication and switches prompts off; tenants are told whether prompts are available', async () => {
+    const w = await landlordWithTenant('111111');
+    assert.equal((await call('GET', '/api/landlords', { token: w.tTok })).body[0].mpesaStkEnabled, false);
+    const before = await call('GET', '/api/mpesa/config-status', { token: w.tTok });
+    assert.equal(before.body.rent.available, false); assert.match(before.body.rent.reason, /Paybill or Till/);
+    await connect(w);
+    assert.equal((await call('GET', '/api/landlords', { token: w.tTok })).body[0].mpesaStkEnabled, true);
+    assert.equal((await call('GET', '/api/mpesa/config-status', { token: w.tTok })).body.rent.available, true);
+    assert.equal((await call('POST', '/api/mpesa/my-connection/disconnect', { token: w.lTok, body: {} })).status, 403);
+    assert.equal((await call('POST', '/api/mpesa/my-connection/disconnect', { token: w.lTok, body: { confirmationPassword: PW } })).status, 200);
+    assert.equal((await stk(w.tTok, w.inv.id)).status, 409);
+    assert.equal((await call('GET', '/api/landlords', { token: w.tTok })).body[0].mpesaStkEnabled, false);
+  });
+
+  t('in payment test mode live keys cannot be connected, and simulated prompts need no connection', async () => {
+    const w = await landlordWithTenant('111111');
+    setEnv('PAYMENT_TEST_MODE', 'true');
+    assert.equal((await connect(w, { environment: 'production' })).status, 409);
+    assert.equal((await stk(w.tTok, w.inv.id)).body.testMode, true);
+    assert.equal((await call('GET', '/api/landlords', { token: w.tTok })).body[0].mpesaStkEnabled, true);
+  });
+
+  t('provider callback paths are public but need the exact shape; the vault binds secrets to their owner', async () => {
+    const { isPublicRoute } = await import('../src/server/auth.ts');
+    const secret = 'a'.repeat(40);
+    assert.equal(isPublicRoute('POST', `/api/pay/stk/landlord-abc123/${secret}`), true);
+    assert.equal(isPublicRoute('POST', `/api/pay/c2b/landlord-abc123/${secret}/confirmation`), true);
+    assert.equal(isPublicRoute('POST', `/api/pay/c2b/landlord-abc123/${secret}`), false);
+    assert.equal(isPublicRoute('GET', `/api/pay/stk/landlord-abc123/${secret}`), false);
+    assert.equal(isPublicRoute('POST', '/api/pay/stk/x/short'), false);
+
+    const { sealCredentials, openCredentials, landlordCallbackSecret, callbackSecretMatches } = await import('../src/server/credentialVault.ts');
+    const sealed = sealCredentials({ consumerKey: 'k', consumerSecret: 's', passkey: 'p' }, 'landlord-1');
+    assert.deepEqual(openCredentials(sealed, 'landlord-1'), { consumerKey: 'k', consumerSecret: 's', passkey: 'p' });
+    assert.equal(openCredentials(sealed, 'landlord-2'), null, "a sealed value copied to another landlord's record does not open");
+    const tampered = sealed.slice(0, -2) + (sealed.endsWith('AA') ? 'BB' : 'AA');
+    assert.equal(openCredentials(tampered, 'landlord-1'), null);
+    assert.ok(!sealed.includes('consumerSecret') && !sealed.includes('"s"'));
+
+    const cs = landlordCallbackSecret('landlord-1', 1);
+    assert.ok(callbackSecretMatches('landlord-1', 1, cs));
+    assert.equal(callbackSecretMatches('landlord-2', 1, cs), false);
+    assert.equal(callbackSecretMatches('landlord-1', 2, cs), false);
+
+    // key rotation: values sealed under the old key still open while it is listed as the previous key
+    const oldKey = process.env.LINK_SIGNING_SECRET;
+    setEnv('CREDENTIALS_ENCRYPTION_KEY', 'a-brand-new-encryption-key-0123456789');
+    assert.equal(openCredentials(sealed, 'landlord-1'), null);
+    setEnv('CREDENTIALS_ENCRYPTION_KEY_PREVIOUS', oldKey);
+    assert.ok(openCredentials(sealed, 'landlord-1'));
+    assert.ok(callbackSecretMatches('landlord-1', 1, cs));
+  });
 });
 
 // restore console

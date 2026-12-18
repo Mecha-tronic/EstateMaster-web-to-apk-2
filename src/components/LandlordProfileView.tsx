@@ -26,6 +26,7 @@ import { updateLandlordDetails } from '../lib/api';
 import { KENYA_BANKS, getBankByNameOrId } from '../lib/kenyaBanks';
 import { FinancialSecurityVerificationModal } from './FinancialSecurityVerificationModal';
 import { FinancialAuditTrailModal } from './FinancialAuditTrailModal';
+import { MpesaConnectionCard } from './MpesaConnectionCard';
 
 interface LandlordProfileViewProps {
   landlords: Landlord[];
@@ -658,6 +659,9 @@ export const LandlordProfileView: React.FC<LandlordProfileViewProps> = ({
           </button>
         </div>
       </form>
+
+      {/* Rent prompts paid straight into this landlord's OWN paybill/till (their own Daraja keys, stored encrypted) */}
+      {activeLandlord && <MpesaConnectionCard landlord={activeLandlord} />}
 
       {/* Gated Financial Security Authorization Modal */}
       <FinancialSecurityVerificationModal

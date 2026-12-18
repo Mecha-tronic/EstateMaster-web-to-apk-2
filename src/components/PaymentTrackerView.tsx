@@ -399,12 +399,16 @@ export const PaymentTrackerView: React.FC<PaymentTrackerViewProps> = ({
             </h2>
             {darajaStatus && (
               <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
-                darajaStatus.configured 
-                  ? 'bg-emerald-50 text-emerald-800 border-emerald-300' 
-                  : 'bg-blue-50 text-blue-800 border-blue-200'
-              }`}>
+                darajaStatus.rent?.available
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                  : 'bg-amber-50 text-amber-800 border-amber-200'
+              }`} title={darajaStatus.rent?.available ? undefined : darajaStatus.rent?.reason}>
                 <Zap className="w-3 h-3 text-emerald-600 fill-emerald-600" />
-                {darajaStatus.configured ? `Daraja API (${darajaStatus.environment?.toUpperCase()})` : 'Smart Gateway Active'}
+                {darajaStatus.rent?.mode === 'test'
+                  ? 'M-Pesa prompts: TEST MODE'
+                  : darajaStatus.rent?.available
+                    ? `M-Pesa prompts to ${darajaStatus.rent.shortcode} (${String(darajaStatus.rent.environment).toUpperCase()})`
+                    : 'M-Pesa prompts off: connect your Paybill/Till in Profile'}
               </span>
             )}
           </div>

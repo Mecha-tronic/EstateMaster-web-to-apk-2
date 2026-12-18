@@ -468,16 +468,47 @@ export async function queryMpesaStkStatus(checkoutRequestId: string): Promise<Mp
 }
 export const queryMpesaStkPushStatus = queryMpesaStkStatus;
 
-export async function fetchMpesaConfigStatus(): Promise<{
+export interface MpesaConfigStatus {
+  /** `configured`, `environment`, `shortcode` etc. describe the PLATFORM shortcode, which is used only for the licence fee. */
   configured: boolean; environment: string; shortcode: string; hasPasskey: boolean; hasCallbackUrl: boolean;
   liveTokenConnected: boolean; platformBeneficiary: { phone: string; name: string }; message: string;
-}> {
+  testMode?: boolean;
+  /** Rent: is a payment prompt available for the signed-in person's landlord, and into which number does it pay? */
+  rent: { available: boolean; mode: 'test' | 'landlord' | 'none'; environment: string; shortcode: string; reason: string };
+}
+export async function fetchMpesaConfigStatus(): Promise<MpesaConfigStatus> {
   try {
     return await get('/api/mpesa/config-status');
   } catch (err: any) {
-    return { configured: false, environment: 'unknown', shortcode: '', hasPasskey: false, hasCallbackUrl: false, liveTokenConnected: false, platformBeneficiary: { phone: '', name: '' }, message: err?.message || 'Could not read M-Pesa status.' };
+    return { configured: false, environment: 'unknown', shortcode: '', hasPasskey: false, hasCallbackUrl: false, liveTokenConnected: false, platformBeneficiary: { phone: '', name: '' }, message: err?.message || 'Could not read M-Pesa status.', rent: { available: false, mode: 'none', environment: '', shortcode: '', reason: err?.message || '' } };
   }
 }
+
+/** A landlord's own M-Pesa collection account. Secrets are write-only: the server never sends them back. */
+export interface MpesaConnection {
+  testMode: boolean;
+  connected: boolean;
+  problem?: 'not-connected' | 'unreadable' | 'number-changed';
+  problemMessage?: string;
+  environment?: 'sandbox' | 'production';
+  kind?: 'paybill' | 'till';
+  shortcode?: string; partyB?: string; keyHint?: string;
+  verifiedAt?: string; updatedAt?: string; c2bRegisteredAt?: string; c2bError?: string;
+  callbacksReady: boolean;
+  urls?: { stk: string; confirmation: string; validation: string };
+}
+export interface MpesaConnectionInput {
+  environment: 'sandbox' | 'production'; kind: 'paybill' | 'till';
+  shortcode: string; tillNumber?: string;
+  consumerKey: string; consumerSecret: string; passkey: string;
+}
+export type Reauth = { confirmationPassword?: string; otp?: string; challengeId?: string };
+
+export const fetchMyMpesaConnection = (): Promise<MpesaConnection> => get('/api/mpesa/my-connection');
+export const saveMyMpesaConnection = (data: MpesaConnectionInput, reauth: Reauth): Promise<MpesaConnection> => post('/api/mpesa/my-connection', { ...data, ...reauth });
+export const disconnectMyMpesa = (reauth: Reauth): Promise<MpesaConnection> => post('/api/mpesa/my-connection/disconnect', { ...reauth });
+export const registerMyMpesaConfirmations = (): Promise<MpesaConnection> => post('/api/mpesa/my-connection/register-c2b', {});
+export const requestMpesaChangeCode = (): Promise<{ challengeId: string; emailMasked: string; message: string }> => post('/api/mpesa/my-connection/request-code', {});
 
 /** Landlord helper: has this M-Pesa code already reached the ledger? (Never creates a payment.) */
 export async function verifyMpesaReceiptCode(data: { receiptCode: string; [k: string]: any }): Promise<{ success: boolean; message: string; payment?: Payment; status?: string }> {

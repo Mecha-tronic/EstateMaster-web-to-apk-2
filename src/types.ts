@@ -34,6 +34,8 @@ export interface Landlord {
   mpesaPaybill?: string;
   mpesaTillNumber?: string;
   mpesaPhoneNumber?: string;
+  /** Server-computed (tenant view): this landlord has connected their own M-Pesa, so a prompt pays into the Paybill/Till shown. */
+  mpesaStkEnabled?: boolean;
   // Bank Account Details
   bankName?: string;
   accountName?: string;
@@ -245,7 +247,8 @@ export type PaymentVerificationSource =
   | 'mpesa-daraja'
   | 'statement-reconciliation'
   | 'manual-landlord'
-  | 'test-mode';
+  | 'test-mode'
+  | 'mpesa-sandbox';
 
 export type SupportedBank = 'equity' | 'kcb' | 'coop' | 'pesalink';
 

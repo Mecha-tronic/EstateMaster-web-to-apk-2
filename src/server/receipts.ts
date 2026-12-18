@@ -21,7 +21,8 @@ const VERIFIED_LABEL: Record<string, string> = {
   'mpesa-daraja': 'Safaricom M-Pesa (Daraja)',
   'statement-reconciliation': 'Bank statement reconciliation (landlord-supplied)',
   'manual-landlord': 'Recorded by landlord (not bank-verified)',
-  'test-mode': 'TEST MODE - simulated payment, no real money was received'
+  'test-mode': 'TEST MODE - simulated payment, no real money was received',
+  'mpesa-sandbox': 'SAFARICOM SANDBOX - simulated payment, no real money was received'
 };
 
 /** Human-readable audit lines printed on receipts (PDF + e-mail + UI use the same facts). */

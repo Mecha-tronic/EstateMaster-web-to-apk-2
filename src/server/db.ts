@@ -43,7 +43,9 @@ export const COLLECTIONS = {
   BANK_VERIFICATIONS: 'bank_verifications',
   WEBHOOK_AUDIT: 'webhook_audit',
   LOGIN_ATTEMPTS: 'login_attempts',
-  MPESA_CHECKOUTS: 'mpesa_checkouts'
+  MPESA_CHECKOUTS: 'mpesa_checkouts',
+  /** Each landlord's own Daraja credentials (secrets sealed with AES-GCM; see credentialVault.ts). */
+  MPESA_CREDENTIALS: 'mpesa_credentials'
 } as const;
 
 const s = () => getStore();

@@ -1617,17 +1617,30 @@ export const InvoicesQuotesView: React.FC<InvoicesQuotesViewProps> = ({
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px] pt-1">
                         <div className="bg-white p-2.5 rounded-lg border border-indigo-200/70 space-y-1">
                           <p className="font-bold text-emerald-800 text-xs">📱 M-Pesa Mobile Payment:</p>
-                          <p><span className="text-slate-500">Paybill Business No:</span> <strong className="font-mono text-slate-900">{docLandlord?.mpesaPaybill || '247247'}</strong></p>
-                          <p><span className="text-slate-500">M-Pesa Account No:</span> <strong className="font-mono text-emerald-700">{unitRef}</strong></p>
+                          {docLandlord?.mpesaPaybill && (
+                            <>
+                              <p><span className="text-slate-500">Paybill Business No:</span> <strong className="font-mono text-slate-900">{docLandlord.mpesaPaybill}</strong></p>
+                              <p><span className="text-slate-500">M-Pesa Account No:</span> <strong className="font-mono text-emerald-700">{unitRef}</strong></p>
+                            </>
+                          )}
+                          {!docLandlord?.mpesaPaybill && !docLandlord?.mpesaTillNumber && (
+                            <p className="text-slate-500">Not set yet. Add your Paybill or Till under Profile.</p>
+                          )}
                           {docLandlord?.mpesaTillNumber && (
                             <p><span className="text-slate-500">Buy Goods Till No:</span> <strong className="font-mono text-slate-900">{docLandlord.mpesaTillNumber}</strong></p>
                           )}
                         </div>
                         <div className="bg-white p-2.5 rounded-lg border border-indigo-200/70 space-y-1">
                           <p className="font-bold text-blue-800 text-xs">🏦 Bank Transfer Details:</p>
-                          <p><span className="text-slate-500">Bank Name:</span> <strong>{docLandlord?.bankName || 'Equity Bank Kenya'}</strong></p>
-                          <p><span className="text-slate-500">Account Name:</span> <strong>{docLandlord?.accountName || docLandlord?.companyName || 'EstateMaster Rent'}</strong></p>
-                          <p><span className="text-slate-500">Account No:</span> <strong className="font-mono text-blue-700">{docLandlord?.accountNumber || '0110293847561'}</strong></p>
+                          {docLandlord?.accountNumber ? (
+                            <>
+                              <p><span className="text-slate-500">Bank Name:</span> <strong>{docLandlord.bankName || ''}</strong></p>
+                              <p><span className="text-slate-500">Account Name:</span> <strong>{docLandlord.accountName || docLandlord.companyName || ''}</strong></p>
+                              <p><span className="text-slate-500">Account No:</span> <strong className="font-mono text-blue-700">{docLandlord.accountNumber}</strong></p>
+                            </>
+                          ) : (
+                            <p className="text-slate-500">Not set yet. Add your bank account under Profile.</p>
+                          )}
                         </div>
                       </div>
                     </div>

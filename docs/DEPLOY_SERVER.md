@@ -128,6 +128,38 @@ Limits of the free plans
   payment verification do not need e-mail.
 - Firebase's free quota is 20,000 writes and 50,000 reads per day.
 
+## Rent goes into each landlord's own Paybill / Till
+
+EstateMaster never receives or holds tenants' rent. Each landlord connects **their own** Safaricom Daraja app:
+
+1. The landlord saves their Paybill or Till under **Profile > payout details**.
+2. They create an app at https://developer.safaricom.co.ke for that Paybill/Till and, when ready for real money, apply for
+   **Go Live** in their own name (business registration, KRA PIN, signatory ID; Safaricom reviews it). Sandbox keys work
+   for testing straight away.
+3. In **Profile > Collect rent into your own Paybill / Till** they enter the Consumer Key, Consumer Secret and Passkey and
+   confirm with their password (or an emailed code if they use 2FA). The server checks the keys with Safaricom before
+   saving anything, and stores them encrypted. They are never shown again.
+4. Optional but recommended: press **Turn on automatic confirmations** so payments tenants make by typing the Paybill and
+   account number are recorded automatically too.
+
+What this guarantees (all covered by automated tests):
+- A tenant's M-Pesa prompt uses the **invoice owner's** shortcode, keys and callback address. There is no fallback to the
+  platform's shortcode: if the landlord has not connected, the tenant sees the Paybill/Till and no prompt is offered.
+- The confirmation is checked with Safaricom using the same landlord's keys before any money is recorded.
+- The connected number must equal the Paybill/Till on the landlord's profile, and two landlords cannot connect the same
+  number. If the profile number changes, prompts stop until it is reconnected.
+- Connecting, replacing and disconnecting need re-authentication, are written to the landlord's security audit trail and
+  trigger a security e-mail.
+- Money received on a landlord's own number can never activate a licence (the licence is paid only to the platform).
+- Keys from the Safaricom **sandbox** produce receipts labelled "SAFARICOM SANDBOX - no real money was received". Keys
+  cannot be connected in production mode while `PAYMENT_TEST_MODE=true`.
+
+Server settings: `LINK_SIGNING_SECRET` (already required) also encrypts the landlords' keys. To keep the two separate, set
+`CREDENTIALS_ENCRYPTION_KEY`. Do not change either value casually: stored keys would become unreadable and landlords would
+need to enter them again (to rotate, put the old value in `CREDENTIALS_ENCRYPTION_KEY_PREVIOUS`). `APP_URL` (or
+`MPESA_CALLBACK_BASE_URL`) must be the server's public https address, because it is what Safaricom is told to call back.
+The `MPESA_*` variables are now only for the licence fee and can be left empty if licences are paid by bank.
+
 ## Testing without real money (TEST MODE)
 
 Set `PAYMENT_TEST_MODE=true` on the server (Render: Environment > Add > Save; it restarts). Payments are then simulated,
