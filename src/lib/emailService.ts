@@ -151,11 +151,11 @@ export function classifyEmailError(err: any, provider: EmailProviderType = 'none
     return { message, transient: false, hint: 'The mail login was refused. Check the username and password (Gmail needs an App Password, not your normal password).' };
   }
   if (status === 401 || status === 403) {
-    if (/\bip\b/.test(text)) return { message, transient: false, hint: "Brevo blocked this server's IP address. In Brevo open Settings > Security > Authorized IPs and turn off blocking for API keys (a free Render server's address changes)." };
+    if (/\bip\b/.test(text)) return { message, transient: false, hint: "Brevo blocked this server's IP address. In Brevo open Settings > Security > Authorized IPs, find the API keys row and click Deactivate for API (a free Render server's address changes)." };
     return { message, transient: false, hint: `The ${provider === 'resend' ? 'RESEND_API_KEY' : 'BREVO_API_KEY'} was refused. Check that it is copied in full and has not been deleted.` };
   }
   if (status === 400 && /sender|from/.test(text)) {
-    return { message, transient: false, hint: 'The sender address in EMAIL_FROM is not verified with the email service. Verify it there (Brevo: Senders, Domains & Dedicated IPs > Senders), then try again.' };
+    return { message, transient: false, hint: 'The sender address in EMAIL_FROM is not verified with the email service. Verify it there (Brevo: Settings > Senders, Domains, IPs > Senders), then try again.' };
   }
   if (status === 429 || (status !== undefined && status >= 500) || (smtpCode !== undefined && smtpCode >= 400 && smtpCode < 500)) {
     return { message, transient: true, hint: 'The email service is busy or temporarily unavailable. The server will try again.' };

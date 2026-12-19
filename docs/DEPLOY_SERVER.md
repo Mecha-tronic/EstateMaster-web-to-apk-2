@@ -60,19 +60,27 @@ Either:
 **On Render's free plan use Brevo (free, no card).** Render blocks the ports Gmail and normal SMTP use, so only an
 e-mail service that works over the normal web port can send from there. Brevo's free plan allows 300 e-mails a day.
 
-1. Sign up at <https://www.brevo.com> (free plan) and confirm your e-mail. Fill in the company details it asks for.
-2. **Add a sender:** top-right menu > **Senders, Domains & Dedicated IPs** > **Senders** > Add a sender. Use an address
-   you can open: Brevo e-mails it a code. Only a verified sender can be used.
-3. **Create the key:** top-right menu > **SMTP & API** > **API Keys** > Generate a new API key. Copy it now (it starts
-   with `xkeysib-` and is shown once). Treat it like a password.
-4. **Allow your server:** go to <https://app.brevo.com/security/authorised_ips> and turn OFF the blocking of unknown IP
-   addresses. A free Render server's address changes, so with blocking on, Brevo refuses it and e-mail stops.
-5. On Render (service > Environment) add two variables, Save, and wait for "Live":
+1. **Sign up:** go to <https://www.brevo.com>, choose **Sign up free**, enter your e-mail and a password, then open the
+   e-mail Brevo sends and confirm it. Fill in the company details it asks for (name, address, phone). No card is needed.
+2. **Add a sender:** bottom-left **Settings** > **Senders, Domains, IPs** > **Senders** tab > **Add a sender**. Type a
+   **From name** (for example `EstateMaster`) and a **From email** you can open. Click **Save**. Brevo e-mails a 6-digit
+   code to that address: type it in and click **Verify sender**. Only a verified sender can be used.
+3. **Create the key:** **Settings** > **SMTP & API** > **API Keys & MCP** > **Generate API key**. Enter the code Brevo
+   sends you, name it `estatemaster`, set the expiry to **No expiration** (a key that expires makes e-mail stop), set
+   access to **Full**, and **copy the key** (it starts with `xkeysib-`). It is shown only once. Then click **I've saved my
+   key**. Treat it like a password: paste it only into Render.
+4. **Allow your server:** **Settings** > **Security** > **Authorized IPs**. In the **Blocking unauthorized IP addresses**
+   section, find the **API keys** row. If it says **Activated**, click **Deactivate for API** and confirm with
+   **Deactivate blocking**. Brevo switches this blocking on by itself about 30 days after you start, and a free Render
+   server's address changes, so without this step e-mail stops working about a month later.
+5. **Give the server the key:** on Render open the service > **Environment** > **Add Environment Variable**, add both
+   below (no quotation marks around the values), then save and deploy, and wait for **Live**:
    - `BREVO_API_KEY` = the key
    - `EMAIL_FROM` = `EstateMaster <the-sender-you-verified@example.com>`
 6. **Check it works:** open `<your server address>/api/health`. It must show `"emailConfigured": true` and
-   `"emailProvider": "brevo"`. In the app, Server settings > Test shows "Email Service: Active (BREVO)", and a landlord
-   can send a delivery test e-mail to themselves.
+   `"emailProvider": "brevo"`. In the app, **Server settings** > **Test** shows "Email Service: Active (BREVO)". Then sign in
+   as a landlord, open **Security & 2FA** and tap **Send Test Email Now**: the e-mail should arrive within seconds (check
+   Spam too).
 
 If something is wrong the app says exactly what to change (for example a blocked IP, an unverified sender or a refused key).
 A sender at gmail.com works for a pilot but many inboxes put it in spam; for real use verify an address on your own

@@ -181,10 +181,11 @@ export const SecurityShieldDashboard: React.FC<SecurityShieldDashboardProps> = (
     try {
       const recipientName = (user as any).name || (user as any).fullName || 'EstateMaster Landlord';
       const res = await sendTestEmail(user.email, recipientName);
+      // The server answers 200 even when the e-mail could not be sent, with success:false and the reason; show that, not a false green tick.
       setEmailTestResult({
-        success: true,
-        message: res.message || `Test email dispatched via Gmail SMTP to ${user.email}`,
-        serial: res.serialNumber
+        success: res.success !== false,
+        message: res.message || (res.success === false ? 'The test email could not be sent.' : `Test email delivered to ${user.email}`),
+        serial: res.success === false ? undefined : res.serialNumber
       });
     } catch (err: any) {
       setEmailTestResult({
@@ -598,7 +599,7 @@ export const SecurityShieldDashboard: React.FC<SecurityShieldDashboardProps> = (
                       </span>
                     </h3>
                     <p className="text-xs text-slate-400">
-                      Verify native mobile Excel generation and Gmail SMTP background delivery on your device.
+                      Check that email delivery and phone file saving work on this device.
                     </p>
                   </div>
                 </div>
@@ -610,15 +611,15 @@ export const SecurityShieldDashboard: React.FC<SecurityShieldDashboardProps> = (
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2 text-xs font-semibold text-sky-400">
                       <Mail className="w-4 h-4" />
-                      <span>Direct Gmail SMTP Test</span>
+                      <span>Email Delivery Test</span>
                     </div>
                     <span className="text-[10px] font-mono text-slate-400">
-                      mokuaallan89@gmail.com
+                      {user.email}
                     </span>
                   </div>
 
                   <p className="text-xs text-slate-300 leading-relaxed">
-                    Dispatches an authenticated live diagnostic email with encrypted cryptographic verification tokens to <strong className="text-white">{user.email}</strong>.
+                    Sends a real test email through the server's email service to <strong className="text-white">{user.email}</strong>.
                   </p>
 
                   <button

@@ -113,7 +113,7 @@ export const ServerConnectionModal: React.FC<ServerConnectionModalProps> = ({
                   Backend & Mobile Sync
                 </h3>
                 <p className="text-xs text-blue-200">
-                  Configure API, 2FA & SMTP email server connectivity
+                  Configure API, 2FA & email server connectivity
                 </p>
               </div>
             </div>
