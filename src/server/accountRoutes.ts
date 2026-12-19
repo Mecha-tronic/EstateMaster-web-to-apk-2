@@ -25,6 +25,7 @@ import {
 import { displayPhone, isValidKenyanPhone, requireActiveSubscription, validImageUrl, isSubscriptionActive } from './guards.js';
 import { makePaymentReference, subscriptionReferenceFor } from './bankRoutes.js';
 import { rentStkAvailable } from './daraja.js';
+import { PROPERTY_IMAGE_MAX_CHARS } from '../lib/imageLimits.js';
 import { isTestMode } from './config.js';
 import { welcomeEmailHtml } from './templates.js';
 import { remainingBalance } from '../lib/bankService.js';
@@ -278,7 +279,7 @@ export function registerAccountRoutes(app: App) {
     if (p.totalUnits !== undefined) p.totalUnits = Math.max(0, Math.min(5000, Math.floor(num(p.totalUnits))));
     if (p.amenities !== undefined) p.amenities = Array.isArray(p.amenities) ? p.amenities.slice(0, 30).map((a: any) => str(a, 60)).filter(Boolean) : [];
     if (p.imageUrl !== undefined) {
-      const ok = validImageUrl(p.imageUrl, 600_000);
+      const ok = validImageUrl(p.imageUrl, PROPERTY_IMAGE_MAX_CHARS);
       if (!ok) return { error: 'Property image must be an https link or a small PNG/JPEG/WebP upload.' };
       p.imageUrl = ok;
     }

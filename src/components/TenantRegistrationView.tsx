@@ -24,6 +24,7 @@ import {
   Users
 } from 'lucide-react';
 import { registerTenant } from '../lib/api';
+import { compressImageFile, imageErrorMessage, AVATAR_PRESET } from '../lib/imageUtils';
 
 interface TenantRegistrationViewProps {
   properties: Property[];
@@ -79,16 +80,22 @@ export const TenantRegistrationView: React.FC<TenantRegistrationViewProps> = ({
     'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=400&q=80',
   ];
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        if (typeof reader.result === 'string') {
-          setProfilePictureUrl(reader.result);
-        }
-      };
-      reader.readAsDataURL(file);
+  // A phone photo is several MB; it is shrunk here so it fits what the server accepts (never sent as picked).
+  const [isPreparingPhoto, setIsPreparingPhoto] = useState(false);
+  const [photoMsg, setPhotoMsg] = useState('');
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = ''; // so choosing the same photo again still triggers a change
+    if (!file) return;
+    setPhotoMsg('');
+    setIsPreparingPhoto(true);
+    try {
+      setProfilePictureUrl(await compressImageFile(file, AVATAR_PRESET));
+    } catch (err) {
+      setPhotoMsg(imageErrorMessage(err));
+    } finally {
+      setIsPreparingPhoto(false);
     }
   };
 
@@ -280,14 +287,16 @@ export const TenantRegistrationView: React.FC<TenantRegistrationViewProps> = ({
                     <div className="space-y-2 flex-1">
                       <label className="cursor-pointer py-2 px-3 border border-blue-300 rounded-lg bg-white hover:bg-blue-50 transition inline-flex items-center gap-2 text-blue-700 font-bold text-xs shadow-xs">
                         <Upload className="w-3.5 h-3.5 text-blue-600" />
-                        <span>Upload Photo File</span>
+                        <span>{isPreparingPhoto ? 'Preparing photo...' : 'Upload Photo File'}</span>
                         <input
                           type="file"
                           accept="image/*"
                           className="hidden"
+                          disabled={isPreparingPhoto}
                           onChange={handleFileChange}
                         />
                       </label>
+                      {photoMsg && <p role="alert" className="text-[11px] font-semibold text-rose-700">{photoMsg}</p>}
 
                       <p className="text-[10px] text-slate-500">Or choose a sample tenant profile avatar:</p>
                       <div className="flex items-center gap-2">

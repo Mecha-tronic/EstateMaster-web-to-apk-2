@@ -3,7 +3,7 @@ import { motion } from 'motion/react';
 import { Tenant, Invoice, Payment, Quote, MaintenanceRequest, EmailLog, Landlord, Unit, Property } from '../types';
 import { formatKSH } from '../lib/formatters';
 import { calculateTenantArrears } from '../lib/arrears';
-import { compressImageFile } from '../lib/imageUtils';
+import { compressImageFile, imageErrorMessage, AVATAR_PRESET } from '../lib/imageUtils';
 import { registerBackHandler } from '../lib/backNavigation';
 import { KENYA_BANKS, getBankByNameOrId } from '../lib/kenyaBanks';
 import { SignInView } from './SignInView';
@@ -217,40 +217,27 @@ export const TenantPortalView: React.FC<TenantPortalViewProps> = ({
   ];
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = ''; // so choosing the same photo again still triggers a change
     if (!file) return;
 
     setIsCompressingPhoto(true);
     setPhotoFeedback(null);
     try {
-      // Compress and scale down avatar image to optimal size (<50KB, 400x400 max)
-      const compressedDataUrl = await compressImageFile(file, {
-        maxWidth: 400,
-        maxHeight: 400,
-        quality: 0.85,
-        cropToSquare: true
-      });
+      // Shrink the phone photo so it fits what the server accepts. It is never sent as picked:
+      // an unshrunk multi-MB photo is rejected by the server and would only fail at save time.
+      const compressedDataUrl = await compressImageFile(file, AVATAR_PRESET);
       setPhotoUrl(compressedDataUrl);
       setPhotoFeedback({
         type: 'success',
         message: 'Photo optimized and ready to save!'
       });
     } catch (err: any) {
-      console.warn('Image compression fallback to standard reader:', err);
-      try {
-        const reader = new FileReader();
-        reader.onloadend = () => {
-          if (typeof reader.result === 'string') {
-            setPhotoUrl(reader.result);
-          }
-        };
-        reader.readAsDataURL(file);
-      } catch (fErr) {
-        setPhotoFeedback({
-          type: 'error',
-          message: 'Could not process selected image. Please try another photo.'
-        });
-      }
+      setPhotoFeedback({
+        type: 'error',
+        message: imageErrorMessage(err)
+      });
     } finally {
       setIsCompressingPhoto(false);
     }

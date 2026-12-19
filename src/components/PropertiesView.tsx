@@ -4,11 +4,12 @@ import { formatKSH } from '../lib/formatters';
 import { registerBackHandler } from '../lib/backNavigation';
 import { Building2, Plus, Home, MapPin, CheckCircle, AlertTriangle, Layers, Trash2, AlertCircle, X, ShieldAlert, Camera, Upload, Image as ImageIcon } from 'lucide-react';
 import { updatePropertyDetails } from '../lib/api';
+import { compressImageFile, imageErrorMessage, PROPERTY_PRESET } from '../lib/imageUtils';
 
 interface PropertiesViewProps {
   properties: Property[];
   units: Unit[];
-  onAddProperty: (property: Partial<Property>) => void;
+  onAddProperty: (property: Partial<Property>) => void | Promise<void>;
   onRemoveProperty?: (propertyId: string) => void;
   onAddUnit: (unit: Partial<Unit>) => void;
   onSelectUnitForRegister?: (unitId: string) => void;
@@ -32,6 +33,9 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
   const [propertyToEditPhoto, setPropertyToEditPhoto] = useState<Property | null>(null);
   const [editPhotoUrl, setEditPhotoUrl] = useState<string>('');
   const [isSavingPhoto, setIsSavingPhoto] = useState(false);
+  const [isPreparingPhoto, setIsPreparingPhoto] = useState(false);
+  const [photoMsg, setPhotoMsg] = useState('');
+  useEffect(() => { setPhotoMsg(''); }, [propertyToEditPhoto, showPropertyModal]);
 
   // Android Hardware Back Button Dismissal
   useEffect(() => {
@@ -106,48 +110,64 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
   ];
 
   // Helper for image file uploading
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>, setUrl: (url: string) => void) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        if (typeof reader.result === 'string') {
-          setUrl(reader.result);
-        }
-      };
-      reader.readAsDataURL(file);
+  // A phone photo is several MB; it is shrunk here so it fits what the server accepts (never sent as picked).
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>, setUrl: (url: string) => void) => {
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = ''; // so choosing the same photo again still triggers a change
+    if (!file) return;
+    setPhotoMsg('');
+    setIsPreparingPhoto(true);
+    try {
+      setUrl(await compressImageFile(file, PROPERTY_PRESET));
+    } catch (err) {
+      setPhotoMsg(imageErrorMessage(err));
+    } finally {
+      setIsPreparingPhoto(false);
     }
   };
 
-  const handleCreateProperty = (e: React.FormEvent) => {
+  const [isCreatingProperty, setIsCreatingProperty] = useState(false);
+  const handleCreateProperty = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!propName || !propAddress) return;
-    onAddProperty({
-      name: propName,
-      address: propAddress,
-      city: propCity,
-      type: propType,
-      totalUnits: 4,
-      imageUrl: propImageUrl || PRESET_PROPERTY_PHOTOS[0],
-      description: 'Newly added landlord property listing.',
-      amenities: ['Parking', 'Security', 'Water Backup']
-    });
-    setPropName('');
-    setPropAddress('');
-    setPropImageUrl('');
-    setShowPropertyModal(false);
+    if (!propName || !propAddress || isCreatingProperty) return;
+    setPhotoMsg('');
+    setIsCreatingProperty(true);
+    try {
+      await onAddProperty({
+        name: propName,
+        address: propAddress,
+        city: propCity,
+        type: propType,
+        totalUnits: 4,
+        imageUrl: propImageUrl || PRESET_PROPERTY_PHOTOS[0],
+        description: 'Newly added landlord property listing.',
+        amenities: ['Parking', 'Security', 'Water Backup']
+      });
+      // Only clear the form and close once the server has really saved it; on failure it stays open with the reason.
+      setPropName('');
+      setPropAddress('');
+      setPropImageUrl('');
+      setShowPropertyModal(false);
+    } catch (err: any) {
+      setPhotoMsg(err?.message || 'The property could not be saved. Please check your connection and try again.');
+    } finally {
+      setIsCreatingProperty(false);
+    }
   };
 
   const handleSavePropertyPhoto = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!propertyToEditPhoto || !editPhotoUrl) return;
     setIsSavingPhoto(true);
+    setPhotoMsg('');
     try {
       await updatePropertyDetails(propertyToEditPhoto.id, { imageUrl: editPhotoUrl });
       if (onRefreshData) onRefreshData();
       setPropertyToEditPhoto(null);
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      setPhotoMsg(err?.message || 'The photo could not be saved. Please check your connection and try again.');
     } finally {
       setIsSavingPhoto(false);
     }
@@ -610,14 +630,16 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
               <div>
                 <label className="cursor-pointer py-2.5 px-4 border border-dashed border-blue-400 rounded-xl bg-blue-50/70 hover:bg-blue-100/70 transition flex items-center justify-center gap-2 text-blue-700 font-semibold text-xs">
                   <Upload className="w-4 h-4 text-blue-600" />
-                  <span>Choose Photo File from Device</span>
+                  <span>{isPreparingPhoto ? 'Preparing photo...' : 'Choose Photo File from Device'}</span>
                   <input
                     type="file"
                     accept="image/*"
                     className="hidden"
+                    disabled={isPreparingPhoto}
                     onChange={(e) => handleFileChange(e, setEditPhotoUrl)}
                   />
                 </label>
+                {photoMsg && <p role="alert" className="mt-2 text-[11px] font-semibold text-rose-700">{photoMsg}</p>}
               </div>
 
               {editPhotoUrl && (
@@ -735,14 +757,16 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
                 <div className="space-y-2">
                   <label className="cursor-pointer py-2 px-3 border border-dashed border-blue-400 rounded-lg bg-blue-50/60 hover:bg-blue-100/60 transition flex items-center justify-center gap-2 text-blue-700 font-semibold text-xs">
                     <Upload className="w-4 h-4 text-blue-600" />
-                    <span>Upload Property Photo from Device</span>
+                    <span>{isPreparingPhoto ? 'Preparing photo...' : 'Upload Property Photo from Device'}</span>
                     <input
                       type="file"
                       accept="image/*"
                       className="hidden"
+                      disabled={isPreparingPhoto}
                       onChange={(e) => handleFileChange(e, setPropImageUrl)}
                     />
                   </label>
+                  {photoMsg && <p role="alert" className="text-[11px] font-semibold text-rose-700">{photoMsg}</p>}
 
                   {propImageUrl ? (
                     <div className="relative rounded-lg overflow-hidden border border-slate-200 h-32 group">
@@ -786,9 +810,10 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700 transition shadow-sm"
+                  disabled={isCreatingProperty || isPreparingPhoto}
+                  className="px-4 py-2 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700 transition shadow-sm disabled:opacity-60"
                 >
-                  Save Property
+                  {isCreatingProperty ? 'Saving...' : 'Save Property'}
                 </button>
               </div>
             </form>

@@ -844,12 +844,9 @@ export default function App() {
                       properties={scopedProperties}
                       units={scopedUnits}
                       onAddProperty={async (p) => {
-                        try {
-                          await createProperty({ ...p, landlordId: currentLandlord?.id });
-                          await loadAllData();
-                        } catch (err) {
-                          console.error('Failed to create property:', err);
-                        }
+                        // A failure is thrown to the form (it shows the reason and stays open); only the refresh is best-effort.
+                        await createProperty({ ...p, landlordId: currentLandlord?.id });
+                        try { await loadAllData(); } catch (err) { console.error('Property saved, but refreshing the list failed:', err); }
                       }}
                       onRemoveProperty={async (propertyId) => {
                         try {

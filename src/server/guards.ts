@@ -3,6 +3,7 @@
  */
 import { AuthContext, ReqLike, ResLike, NextLike } from './auth.js';
 import type { Landlord } from '../types.js';
+import { PROFILE_IMAGE_MAX_CHARS } from '../lib/imageLimits.js';
 
 export function isSubscriptionActive(l?: Pick<Landlord, 'subscriptionStatus' | 'subscriptionExpiry'> | null): boolean {
   if (!l) return false;
@@ -46,7 +47,7 @@ export function displayPhone(raw: unknown): string {
 
 const SAFE_IMAGE = /^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/;
 /** Accepts small data-URL images or https URLs only (no javascript:, no SVG). */
-export function validImageUrl(v: unknown, maxLen = 450_000): string | null {
+export function validImageUrl(v: unknown, maxLen = PROFILE_IMAGE_MAX_CHARS): string | null {
   if (typeof v !== 'string' || !v) return null;
   if (v.length > maxLen) return null;
   if (SAFE_IMAGE.test(v)) return v;

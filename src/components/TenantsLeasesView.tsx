@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Tenant, Unit } from '../types';
 import { formatKSH } from '../lib/formatters';
 import { Users, Mail, Phone, Calendar, ShieldCheck, Briefcase, Plus, FileText, Send, Camera, Upload, X, User, Trash2 } from 'lucide-react';
 import { updateTenantDetails, deleteTenantAccount } from '../lib/api';
+import { compressImageFile, imageErrorMessage, AVATAR_PRESET } from '../lib/imageUtils';
 
 interface TenantsLeasesViewProps {
   tenants: Tenant[];
@@ -25,6 +26,9 @@ export const TenantsLeasesView: React.FC<TenantsLeasesViewProps> = ({
   const [isDeleting, setIsDeleting] = useState(false);
   const [photoUrl, setPhotoUrl] = useState('');
   const [isSavingPhoto, setIsSavingPhoto] = useState(false);
+  const [isPreparingPhoto, setIsPreparingPhoto] = useState(false);
+  const [photoMsg, setPhotoMsg] = useState('');
+  useEffect(() => { setPhotoMsg(''); }, [editingTenantPhoto]);
 
   const PRESET_TENANT_AVATARS = [
     'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80',
@@ -47,16 +51,20 @@ export const TenantsLeasesView: React.FC<TenantsLeasesViewProps> = ({
     }
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        if (typeof reader.result === 'string') {
-          setPhotoUrl(reader.result);
-        }
-      };
-      reader.readAsDataURL(file);
+  // A phone photo is several MB; it is shrunk here so it fits what the server accepts (never sent as picked).
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = ''; // so choosing the same photo again still triggers a change
+    if (!file) return;
+    setPhotoMsg('');
+    setIsPreparingPhoto(true);
+    try {
+      setPhotoUrl(await compressImageFile(file, AVATAR_PRESET));
+    } catch (err) {
+      setPhotoMsg(imageErrorMessage(err));
+    } finally {
+      setIsPreparingPhoto(false);
     }
   };
 
@@ -64,12 +72,14 @@ export const TenantsLeasesView: React.FC<TenantsLeasesViewProps> = ({
     e.preventDefault();
     if (!editingTenantPhoto || !photoUrl) return;
     setIsSavingPhoto(true);
+    setPhotoMsg('');
     try {
       await updateTenantDetails(editingTenantPhoto.id, { profilePictureUrl: photoUrl });
       if (onRefreshData) onRefreshData();
       setEditingTenantPhoto(null);
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      setPhotoMsg(err?.message || 'The photo could not be saved. Please check your connection and try again.');
     } finally {
       setIsSavingPhoto(false);
     }
@@ -324,14 +334,16 @@ export const TenantsLeasesView: React.FC<TenantsLeasesViewProps> = ({
               <div>
                 <label className="cursor-pointer py-2.5 px-4 border border-dashed border-blue-400 rounded-xl bg-blue-50/70 hover:bg-blue-100/70 transition flex items-center justify-center gap-2 text-blue-700 font-bold text-xs">
                   <Upload className="w-4 h-4 text-blue-600" />
-                  <span>Choose Photo File from Device</span>
+                  <span>{isPreparingPhoto ? 'Preparing photo...' : 'Choose Photo File from Device'}</span>
                   <input
                     type="file"
                     accept="image/*"
                     className="hidden"
+                    disabled={isPreparingPhoto}
                     onChange={handleFileChange}
                   />
                 </label>
+                {photoMsg && <p role="alert" className="mt-2 text-[11px] font-semibold text-rose-700">{photoMsg}</p>}
               </div>
 
               <div>

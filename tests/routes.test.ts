@@ -25,6 +25,8 @@ const { createPasswordCredential, newId, LOCKOUT_THRESHOLD } = await import('../
 const { makePaymentReference, subscriptionReferenceFor } = await import('../src/server/bankRoutes.ts');
 const { runStartupMigration } = await import('../src/server/migrate.ts');
 const { assertProductionConfig, corsOrigins } = await import('../src/server/config.ts');
+const imageUtils = await import('../src/lib/imageUtils.ts');
+const imageLimits = await import('../src/lib/imageLimits.ts');
 
 // ------------------------------------------------------------------ fake router
 type CallOpts = { body?: any; token?: string; headers?: Record<string, string>; ip?: string; query?: any; rawBody?: Buffer };
@@ -1290,3 +1292,63 @@ describe('per-landlord M-Pesa collection', () => {
 import { after } from 'node:test';
 after(() => { console.log = realLog; });
 void createSession;
+
+// =============================================================================================
+describe('photos picked from a phone', () => {
+  const { AVATAR_PRESET, PROPERTY_PRESET } = imageUtils;
+  const { PROFILE_IMAGE_MAX_CHARS, PROPERTY_IMAGE_MAX_CHARS } = imageLimits;
+  /** A data URL of exactly `chars` characters, shaped like the JPEG the phone produces. */
+  const jpegOfLength = (chars: number) => {
+    const head = 'data:image/jpeg;base64,';
+    return head + 'A'.repeat(chars - head.length);
+  };
+
+  test('the phone-side size budgets sit safely under what the server accepts', () => {
+    assert.ok(AVATAR_PRESET.maxChars! < PROFILE_IMAGE_MAX_CHARS, 'profile budget must be under the server limit');
+    assert.ok(PROPERTY_PRESET.maxChars! < PROPERTY_IMAGE_MAX_CHARS, 'property budget must be under the server limit');
+    // and the whole JSON body must stay under the 1 MB request limit used by the server
+    assert.ok(PROPERTY_IMAGE_MAX_CHARS < 1_000_000 - 5_000);
+  });
+
+  test('a landlord can save a property photo prepared by the phone (and one at the server limit), but not a raw multi-MB photo', async () => {
+    const l = await seedLandlord();
+    const tok = await tokenFor(l, 'landlord');
+
+    const ok = await call('POST', '/api/properties', { token: tok, body: { name: 'Sunrise', address: 'Nairobi', totalUnits: 4, imageUrl: jpegOfLength(PROPERTY_PRESET.maxChars!) } });
+    assert.equal(ok.status, 201, JSON.stringify(ok.body));
+    assert.equal((await getStore().get<any>(COLLECTIONS.PROPERTIES, ok.body.id))!.imageUrl.length, PROPERTY_PRESET.maxChars);
+
+    const edge = await call('PATCH', `/api/properties/${ok.body.id}`, { token: tok, body: { imageUrl: jpegOfLength(PROPERTY_IMAGE_MAX_CHARS) } });
+    assert.equal(edge.status, 200, JSON.stringify(edge.body));
+
+    const raw = await call('PATCH', `/api/properties/${ok.body.id}`, { token: tok, body: { imageUrl: jpegOfLength(PROPERTY_IMAGE_MAX_CHARS + 1) } });
+    assert.equal(raw.status, 400);
+    assert.match(raw.body.error, /small PNG\/JPEG\/WebP/);
+    const huge = await call('PATCH', `/api/properties/${ok.body.id}`, { token: tok, body: { imageUrl: jpegOfLength(7_000_000) } }); // ~5 MB phone photo as base64
+    assert.equal(huge.status, 400);
+    // the refused photo did not replace the saved one
+    assert.equal((await getStore().get<any>(COLLECTIONS.PROPERTIES, ok.body.id))!.imageUrl.length, PROPERTY_IMAGE_MAX_CHARS);
+  });
+
+  test('tenant photos: landlord and tenant can save a phone-prepared picture; oversized or unsafe pictures are refused', async () => {
+    const l = await seedLandlord();
+    const { tenant } = await seedUnitAndTenant(l, 'P1');
+    const ltok = await tokenFor(l, 'landlord');
+    const ttok = await tokenFor(tenant, 'tenant');
+    const good = jpegOfLength(AVATAR_PRESET.maxChars!);
+
+    const byLandlord = await call('PATCH', `/api/tenants/${tenant.id}`, { token: ltok, body: { profilePictureUrl: good } });
+    assert.equal(byLandlord.status, 200, JSON.stringify(byLandlord.body));
+    assert.equal((await getStore().get<any>(COLLECTIONS.TENANTS, tenant.id))!.profilePictureUrl, good);
+
+    const bySelf = await call('PATCH', `/api/tenants/${tenant.id}`, { token: ttok, body: { profilePictureUrl: jpegOfLength(PROFILE_IMAGE_MAX_CHARS) } });
+    assert.equal(bySelf.status, 200, JSON.stringify(bySelf.body));
+
+    for (const bad of [jpegOfLength(PROFILE_IMAGE_MAX_CHARS + 1), 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=', 'javascript:alert(1)', 'data:text/html;base64,PGgxPg==', 'http://example.com/a.jpg']) {
+      const r = await call('PATCH', `/api/tenants/${tenant.id}`, { token: ttok, body: { profilePictureUrl: bad } });
+      assert.equal(r.status, 400, `should refuse ${bad.slice(0, 40)}`);
+      assert.match(r.body.error, /Profile picture/);
+    }
+    assert.equal((await getStore().get<any>(COLLECTIONS.TENANTS, tenant.id))!.profilePictureUrl.length, PROFILE_IMAGE_MAX_CHARS);
+  });
+});
