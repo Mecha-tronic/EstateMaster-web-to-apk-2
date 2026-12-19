@@ -4,10 +4,13 @@ The Android app is only the screens. Accounts, passwords, invoices and payments 
 If the server is not running, is private, or is an older version, the app shows
 "Cannot reach the EstateMaster server".
 
-The address built into the app (`DEFAULT_PRODUCTION_API_URL` in `src/lib/api.ts`) is an AI Studio preview URL.
-Those are usually private (they ask for a Google sign-in) and run the *old* server code, so the app cannot use them.
-Deploy this repo's server and point the app at it, as below. These steps use Google Cloud Run because the project
-already lives in Google Cloud; any host that runs a Docker image works the same way.
+The address built into the app (`DEFAULT_PRODUCTION_API_URL` in `src/lib/api.ts`) is
+`https://estatemaster-web-to-apk-2.onrender.com`, so a freshly installed APK connects to it by itself and nobody has to
+open **Server settings**. If your server has a different address, change that line (or set the `API_BASE_URL` repository
+variable, step 2) and build again. An address typed into Server settings on a phone overrides the built-in one on that phone.
+
+These steps use Google Cloud Run because the project already lived in Google Cloud; any host that runs a Docker image
+works the same way (the free Render + Firebase route is described further down).
 
 ## 1. Deploy to Cloud Run (about 10 minutes, from a browser)
 

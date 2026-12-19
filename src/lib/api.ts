@@ -19,7 +19,12 @@ import { saveFile, isNativeApp } from './nativeFiles';
 // ===========================================================================
 // Server location
 // ===========================================================================
-export const DEFAULT_PRODUCTION_API_URL = 'https://ais-pre-ezkstodggizsdniqekt6v3-227270690811.europe-west1.run.app';
+/**
+ * The server every freshly installed app talks to, so nobody has to open Server settings after installing a new APK.
+ * A GitHub repository variable API_BASE_URL (see docs/DEPLOY_SERVER.md) overrides it at build time, and an address saved in
+ * Server settings overrides both on that phone.
+ */
+export const DEFAULT_PRODUCTION_API_URL = 'https://estatemaster-web-to-apk-2.onrender.com';
 
 export interface ServerStatusInfo {
   connected: boolean;
