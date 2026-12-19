@@ -55,13 +55,37 @@ Either:
 - **In the build (every install uses it):** GitHub repo > Settings > Secrets and variables > Actions > **Variables** >
   New repository variable `API_BASE_URL` = the address, then run the "Build Android Debug APK" workflow again.
 
-## 3. Turn on e-mail (needed for sign-in codes and password resets)
+## 3. Turn on e-mail (needed for sign-in codes, password resets, invoices and receipts)
 
-Add one of these sets of variables (`gcloud run services update estatemaster --region europe-west1 --update-env-vars ...`):
+**On Render's free plan use Brevo (free, no card).** Render blocks the ports Gmail and normal SMTP use, so only an
+e-mail service that works over the normal web port can send from there. Brevo's free plan allows 300 e-mails a day.
 
-- Gmail: `GMAIL_USER`, `GMAIL_APP_PASSWORD`
-- SMTP: `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`
-- Resend: `RESEND_API_KEY`
+1. Sign up at <https://www.brevo.com> (free plan) and confirm your e-mail. Fill in the company details it asks for.
+2. **Add a sender:** top-right menu > **Senders, Domains & Dedicated IPs** > **Senders** > Add a sender. Use an address
+   you can open: Brevo e-mails it a code. Only a verified sender can be used.
+3. **Create the key:** top-right menu > **SMTP & API** > **API Keys** > Generate a new API key. Copy it now (it starts
+   with `xkeysib-` and is shown once). Treat it like a password.
+4. **Allow your server:** go to <https://app.brevo.com/security/authorised_ips> and turn OFF the blocking of unknown IP
+   addresses. A free Render server's address changes, so with blocking on, Brevo refuses it and e-mail stops.
+5. On Render (service > Environment) add two variables, Save, and wait for "Live":
+   - `BREVO_API_KEY` = the key
+   - `EMAIL_FROM` = `EstateMaster <the-sender-you-verified@example.com>`
+6. **Check it works:** open `<your server address>/api/health`. It must show `"emailConfigured": true` and
+   `"emailProvider": "brevo"`. In the app, Server settings > Test shows "Email Service: Active (BREVO)", and a landlord
+   can send a delivery test e-mail to themselves.
+
+If something is wrong the app says exactly what to change (for example a blocked IP, an unverified sender or a refused key).
+A sender at gmail.com works for a pilot but many inboxes put it in spam; for real use verify an address on your own
+domain in Brevo (it then asks you to add two DNS records).
+
+Other ways to send, if your host allows outgoing mail ports (not Render's free plan): Gmail (`GMAIL_USER`,
+`GMAIL_APP_PASSWORD`), any SMTP server (`SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`),
+or Resend (`RESEND_API_KEY` + `EMAIL_FROM`, needs a verified domain).
+
+How sending works: each e-mail is sent as soon as the action happens (a receipt when a payment posts, an invoice when it is
+sent) with a time limit of about 15 seconds, so nothing hangs. If the e-mail service is temporarily unavailable the server
+retries after 30 seconds and 3 minutes and the in-app inbox shows "Sending, retrying", then "Delivered" or "Not delivered"
+with the reason. Sign-in codes are never retried, because a code that arrives minutes late is useless.
 
 Other optional settings (M-Pesa, Equity/KCB/Co-op, Gemini AI, platform paybills) are listed in `.env.example`.
 Put real secrets in Google Secret Manager rather than plain environment variables once you are live.
@@ -122,10 +146,10 @@ Limits of the free plans
 - The free server sleeps after 15 minutes without traffic and takes about a minute to wake. The app waits up to 75 seconds.
 - **Bank and M-Pesa callbacks sent while it sleeps can be missed.** Fine for testing; for real payments use an
   always-on plan.
-- Render's free plan blocks outgoing SMTP ports (25, 465, 587). All e-mail options in step 3 use SMTP, so **no e-mail is
-  sent**: forgot-password, e-mailed sign-in codes and approving payout-detail changes do not work until an HTTPS
-  e-mail sender is added or the server moves to a host that allows SMTP. Password sign-in, tenants, invoices and
-  payment verification do not need e-mail.
+- Render's free plan blocks outgoing SMTP ports (25, 465, 587), so Gmail and plain SMTP cannot send from it. Use Brevo
+  (step 3), which sends over the normal web port. Until it is set up, forgot-password, e-mailed sign-in codes and approving
+  payout-detail changes do not work; password sign-in, tenants, invoices and payment verification do not need e-mail.
+- A sleeping free server cannot send anything on a schedule; e-mails go out when someone uses the app.
 - Firebase's free quota is 20,000 writes and 50,000 reads per day.
 
 ## Rent goes into each landlord's own Paybill / Till

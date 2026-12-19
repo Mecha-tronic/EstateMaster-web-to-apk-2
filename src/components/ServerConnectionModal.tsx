@@ -169,9 +169,12 @@ export const ServerConnectionModal: React.FC<ServerConnectionModalProps> = ({
                       Email Service:{' '}
                       {testResult.emailConfigured
                         ? `Active (${testResult.emailProvider?.toUpperCase()})`
-                        : 'Simulated (Set SMTP in server env)'}
+                        : 'Not sending (messages stay in the app inbox)'}
                     </span>
                   </div>
+                )}
+                {testResult?.emailConfigured === false && testResult?.emailProblem && (
+                  <p className="text-[11px] leading-relaxed opacity-90">{testResult.emailProblem}</p>
                 )}
               </div>
             </div>

@@ -529,14 +529,26 @@ export const LandlordDashboard: React.FC<LandlordDashboardProps> = ({
                   <p className="font-bold text-slate-800 line-clamp-1">{email.subject}</p>
                   <div className="flex items-center justify-between text-[11px] text-slate-500 pt-0.5">
                     <span className="truncate">To: {email.recipientEmail}</span>
-                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                    <span
+                      title={email.deliveryHint || email.deliveryError || undefined}
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                       email.externalDeliveryStatus === 'delivered'
                         ? 'bg-emerald-100 text-emerald-800'
+                        : email.externalDeliveryStatus === 'failed'
+                        ? 'bg-rose-100 text-rose-800'
+                        : email.externalDeliveryStatus === 'pending'
+                        ? 'bg-amber-100 text-amber-800'
                         : 'bg-slate-100 text-slate-600'
                     }`}>
-                      {email.externalDeliveryStatus === 'delivered' ? '✓ Delivered to Inbox' : 'App Inbox Archive'}
+                      {email.externalDeliveryStatus === 'delivered' ? '✓ Delivered to Inbox'
+                        : email.externalDeliveryStatus === 'failed' ? '⚠ Not delivered'
+                        : email.externalDeliveryStatus === 'pending' ? '⏳ Sending, retrying'
+                        : 'App Inbox Archive'}
                     </span>
                   </div>
+                  {(email.externalDeliveryStatus === 'failed' || email.externalDeliveryStatus === 'pending') && email.deliveryHint && (
+                    <p className="text-[10px] leading-snug text-rose-700 pt-1">{email.deliveryHint}</p>
+                  )}
                 </div>
               ))}
             </div>

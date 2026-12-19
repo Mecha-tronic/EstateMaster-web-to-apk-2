@@ -11,8 +11,9 @@ import { generatePaymentReceiptAndStatementPdf } from '../lib/pdfStatementGenera
 import { generateSerial } from '../lib/security.js';
 import type { Invoice, Landlord, Payment, Tenant } from '../types.js';
 
+/** Public address of this server, used in links inside e-mails. Render provides RENDER_EXTERNAL_URL automatically. */
 export function appBaseUrl(): string {
-  return (process.env.APP_URL || 'http://localhost:3000').replace(/\/$/, '');
+  return (process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || 'http://localhost:3000').replace(/\/$/, '');
 }
 
 const VERIFIED_LABEL: Record<string, string> = {
@@ -44,12 +45,12 @@ export function paymentAuditLines(p: Payment): string[] {
   return lines;
 }
 
-export function signedReceiptPath(paymentId: string): string {
-  const { exp, sig } = signLink(`receipt:${paymentId}`);
+export function signedReceiptPath(paymentId: string, ttlMs?: number): string {
+  const { exp, sig } = signLink(`receipt:${paymentId}`, ttlMs);
   return `/api/payments/${encodeURIComponent(paymentId)}/receipt-pdf?exp=${exp}&sig=${sig}`;
 }
-export function signedStatementPath(tenantId: string, paymentId?: string): string {
-  const { exp, sig } = signLink(`statement:${tenantId}`);
+export function signedStatementPath(tenantId: string, paymentId?: string, ttlMs?: number): string {
+  const { exp, sig } = signLink(`statement:${tenantId}`, ttlMs);
   return `/api/tenants/${encodeURIComponent(tenantId)}/statement-pdf?${paymentId ? `paymentId=${encodeURIComponent(paymentId)}&` : ''}exp=${exp}&sig=${sig}`;
 }
 
@@ -112,9 +113,11 @@ export async function sendReceipt(payment: Payment, invoice?: Invoice): Promise<
         cumulative: built?.cumulative ?? payment.amount, pdfFilename: filename,
         downloadUrl: `${appBaseUrl()}${signedReceiptPath(payment.id)}`
       }),
-      attachments: built ? [{ filename, content: built.pdf, contentType: 'application/pdf' }] : undefined
+      attachments: built ? [{ filename, content: built.pdf, contentType: 'application/pdf' }] : undefined,
+      // If the first attempt fails for a temporary reason the server retries; this keeps the payment's status truthful.
+      onRetryResult: async (delivered) => { await store.update(COLLECTIONS.PAYMENTS, payment.id, { externalDeliveryStatus: delivered ? 'delivered' : 'failed' }).catch(() => undefined); }
     });
-    await store.update(COLLECTIONS.PAYMENTS, payment.id, { externalDeliveryStatus: res.externalDelivered ? 'delivered' : 'simulated_fallback' }).catch(() => undefined);
+    await store.update(COLLECTIONS.PAYMENTS, payment.id, { externalDeliveryStatus: res.deliveryStatus }).catch(() => undefined);
   } catch (err) {
     console.warn('[receipt] dispatch failed:', (err as any)?.message || err);
   }

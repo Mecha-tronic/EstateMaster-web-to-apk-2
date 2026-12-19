@@ -119,7 +119,7 @@ See `.env.example` for the complete annotated list. The ones you must set:
 | `BANKS_ENVIRONMENT` (`sandbox` or `production`) | Default bank base URLs |
 | `MPESA_CONSUMER_KEY`, `MPESA_CONSUMER_SECRET`, `MPESA_PASSKEY`, `MPESA_SHORTCODE`, `MPESA_CALLBACK_SECRET` (16+ chars) | Daraja |
 | `PLATFORM_ADMIN_EMAILS`, `PLATFORM_SUBSCRIPTION_AMOUNT`, `PLATFORM_*_PAYBILL/ACCOUNT` | Licence payments |
-| `SMTP_*` or `GMAIL_*` or `RESEND_API_KEY`; `GEMINI_API_KEY` | E-mail OTP and receipts; AI features |
+| `BREVO_API_KEY` + `EMAIL_FROM` (or `SMTP_*` / `GMAIL_*` / `RESEND_API_KEY`); `GEMINI_API_KEY` | E-mail OTP and receipts; AI features |
 
 ## 5. Breaking changes and migration
 

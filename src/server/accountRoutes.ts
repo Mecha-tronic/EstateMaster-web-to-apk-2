@@ -514,11 +514,16 @@ export function registerAccountRoutes(app: App) {
           fullName, unitNumber: unit.unitNumber, propertyName: tenant.propertyName || '', bedrooms: unit.bedrooms, bathrooms: unit.bathrooms,
           monthlyRent: unit.monthlyRent, leaseTermMonths, startDate, endDate: tenant.leaseEndDate!, email, quote, invoice, landlord, welcomeSerial,
           pendingApproval: tenant.status === 'Pending Approval'
-        })
+        }),
+        onRetryResult: async (delivered) => {
+          const status = delivered ? 'delivered' : 'failed';
+          await store().update(COLLECTIONS.INVOICES, invoice.id, { externalDeliveryStatus: status }).catch(() => undefined);
+          await store().update(COLLECTIONS.QUOTES, quote.id, { externalDeliveryStatus: status }).catch(() => undefined);
+        }
       }).catch(() => undefined);
-      if (mail?.externalDelivered) {
-        await store().update(COLLECTIONS.INVOICES, invoice.id, { externalDeliveryStatus: 'delivered' });
-        await store().update(COLLECTIONS.QUOTES, quote.id, { externalDeliveryStatus: 'delivered' });
+      if (mail) {
+        await store().update(COLLECTIONS.INVOICES, invoice.id, { externalDeliveryStatus: mail.deliveryStatus }).catch(() => undefined);
+        await store().update(COLLECTIONS.QUOTES, quote.id, { externalDeliveryStatus: mail.deliveryStatus }).catch(() => undefined);
       }
 
       // Applicants get a session so they can pay straight away; landlords creating a tenant keep their own session.

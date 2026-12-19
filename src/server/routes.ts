@@ -12,6 +12,7 @@ import { registerOpsRoutes } from './opsRoutes.js';
 import { logSecurityEvent } from './audit.js';
 import { sendReceipt } from './receipts.js';
 import { dispatchSystemEmail } from './mailer.js';
+import { getEmailConfig } from '../lib/emailService.js';
 import { getStore } from './store.js';
 import { COLLECTIONS } from './db.js';
 import { escapeHtml } from '../lib/security.js';
@@ -45,7 +46,10 @@ export function registerAllRoutes(app: App) {
   const deps = buildBankDeps();
   // apiVersion lets the mobile app tell this server apart from the older, unauthenticated EstateMaster server
   // (whose /api/health looked identical) instead of reporting "connected" and then failing at sign-in.
-  app.get('/api/health', (_req: any, res: any) => res.json({ status: 'ok', service: 'estatemaster', apiVersion: 2, testMode: isTestMode(), time: new Date().toISOString() }));
+  app.get('/api/health', (_req: any, res: any) => {
+    const mail = getEmailConfig();
+    res.json({ status: 'ok', service: 'estatemaster', apiVersion: 2, testMode: isTestMode(), emailConfigured: mail.isConfigured, emailProvider: mail.providerType, time: new Date().toISOString() });
+  });
   registerAuthRoutes(app);
   registerAccountRoutes(app);
   registerBillingRoutes(app);

@@ -17,7 +17,7 @@ import { App, body, h, num, str } from './http.js';
 import { logSecurityEvent } from './audit.js';
 import { dispatchSystemEmail } from './mailer.js';
 import { invoiceEmailHtml, quoteEmailHtml } from './templates.js';
-import { buildReceiptPdf, sendReceipt } from './receipts.js';
+import { buildReceiptPdf, sendReceipt, signedReceiptPath, signedStatementPath } from './receipts.js';
 import { requireActiveSubscription } from './guards.js';
 import { makePaymentReference } from './bankRoutes.js';
 import {
@@ -141,8 +141,8 @@ export function registerBillingRoutes(app: App) {
       // Deliver (best effort; the invoice already exists)
       const sent = await emailInvoice(invoice, landlord, tenant, prop?.address);
       if (sent) {
-        await store().update(COLLECTIONS.INVOICES, invId, { emailedToTenant: true, emailSentAt: new Date().toISOString(), externalDeliveryStatus: sent.externalDelivered ? 'delivered' : 'simulated_fallback' }).catch(() => undefined);
-        invoice = { ...invoice, emailedToTenant: true, externalDeliveryStatus: sent.externalDelivered ? 'delivered' : 'simulated_fallback' };
+        await store().update(COLLECTIONS.INVOICES, invId, { emailedToTenant: true, emailSentAt: new Date().toISOString(), externalDeliveryStatus: sent.deliveryStatus }).catch(() => undefined);
+        invoice = { ...invoice, emailedToTenant: true, externalDeliveryStatus: sent.deliveryStatus };
       }
       return res.status(201).json(invoice);
     } catch (err: any) {
@@ -171,7 +171,8 @@ export function registerBillingRoutes(app: App) {
         subject: `Rent invoice ${inv.invoiceNumber} (${inv.periodMonth}) - KSh ${inv.totalAmount.toLocaleString('en-KE')}`,
         emailType: 'Invoice', prefix: 'INV', serialNumber: serial,
         bodyHtml: invoiceEmailHtml(inv, landlord, serial, tenant.fullName),
-        attachments: pdf ? [{ filename: `Invoice_${inv.invoiceNumber}.pdf`, content: pdf, contentType: 'application/pdf' }] : undefined
+        attachments: pdf ? [{ filename: `Invoice_${inv.invoiceNumber}.pdf`, content: pdf, contentType: 'application/pdf' }] : undefined,
+        onRetryResult: async (delivered) => { await store().update(COLLECTIONS.INVOICES, inv.id, { externalDeliveryStatus: delivered ? 'delivered' : 'failed' }).catch(() => undefined); }
       });
     } catch (e) {
       console.warn('[invoice] email failed:', (e as any)?.message);
@@ -189,8 +190,16 @@ export function registerBillingRoutes(app: App) {
     const prop = inv.propertyId ? await store().get<Property>(COLLECTIONS.PROPERTIES, inv.propertyId) : undefined;
     const r = await emailInvoice(inv, auth.user as Landlord, tenant, prop?.address);
     const serial = inv.serialNumber || r?.serialNumber;
-    await store().update(COLLECTIONS.INVOICES, inv.id, { emailedToTenant: true, emailSentAt: new Date().toISOString(), tenantEmail: tenant.email, ...(serial ? { serialNumber: serial } : {}) });
-    return res.json({ success: true, serialNumber: serial, recipientEmail: tenant.email, externalDelivered: Boolean(r?.externalDelivered), invoice: { ...inv, emailedToTenant: true }, message: `Invoice ${inv.invoiceNumber} sent to ${tenant.email}.` });
+    const status = r?.deliveryStatus || 'failed';
+    const sentOrQueued = status === 'delivered' || status === 'pending';
+    await store().update(COLLECTIONS.INVOICES, inv.id, { emailedToTenant: sentOrQueued, externalDeliveryStatus: status, ...(sentOrQueued ? { emailSentAt: new Date().toISOString() } : {}), tenantEmail: tenant.email, ...(serial ? { serialNumber: serial } : {}) });
+    // Say what really happened: the landlord must know whether the tenant has the invoice.
+    const message =
+      status === 'delivered' ? `Invoice ${inv.invoiceNumber} was emailed to ${tenant.email}.` :
+      status === 'pending' ? `Invoice ${inv.invoiceNumber} could not be emailed yet. The server will keep trying for a few minutes.` :
+      status === 'simulated_fallback' ? `Invoice ${inv.invoiceNumber} was NOT emailed: email sending is not set up on this server. The tenant can still see it in the app.` :
+      `Invoice ${inv.invoiceNumber} could not be emailed to ${tenant.email}. ${r?.emailLog.deliveryHint || 'Please try again shortly.'}`;
+    return res.json({ success: sentOrQueued, serialNumber: serial, recipientEmail: tenant.email, externalDelivered: Boolean(r?.externalDelivered), deliveryStatus: status, invoice: { ...inv, emailedToTenant: sentOrQueued, externalDeliveryStatus: status }, message });
   }));
 
   // ================================================================= quotes
@@ -225,7 +234,7 @@ export function registerBillingRoutes(app: App) {
       recipientEmail: tenantEmail, recipientName: tenantName, landlordId: auth.userId, documentId: qte.id,
       subject: `Rental quotation ${qte.quoteNumber} - Unit ${unit.unitNumber}`, emailType: 'Quote', prefix: 'QTE', serialNumber: serial, bodyHtml: quoteEmailHtml(qte, serial)
     }).catch(() => null);
-    if (r?.externalDelivered) { qte.externalDeliveryStatus = 'delivered'; await store().update(COLLECTIONS.QUOTES, qte.id, { externalDeliveryStatus: 'delivered' }); }
+    if (r) { qte.externalDeliveryStatus = r.deliveryStatus; await store().update(COLLECTIONS.QUOTES, qte.id, { externalDeliveryStatus: r.deliveryStatus }).catch(() => undefined); }
     return res.status(201).json(qte);
   }));
 
@@ -378,6 +387,28 @@ export function registerBillingRoutes(app: App) {
     }
     const { pdf } = await buildReceiptPdf(pay);
     return sendPdf(res, pdf, `EstateMaster_Receipt_${pay.serialNumber || pay.id}.pdf`);
+  }));
+
+  // Short-lived signed links for the phone app's fallback (open in the phone's browser). The OWNER only: a signed link
+  // can never be used to mint another link.
+  const LINK_TTL_MS = 10 * 60_000;
+  app.get('/api/payments/:id/receipt-link', rateLimit({ name: 'pdf-link', max: 60, windowMs: 10 * 60_000 }), h(async (req, res) => {
+    const id = (req as any).params.id;
+    const a = req.auth as AuthContext | undefined;
+    const pay = await store().get<Payment>(COLLECTIONS.PAYMENTS, id);
+    const owns = Boolean(pay && a && (a.role === 'landlord' ? pay.landlordId === a.userId : pay.tenantId === a.userId));
+    if (!pay || !owns) return res.status(404).json({ error: 'Receipt not found.' });
+    return res.json({ path: signedReceiptPath(id, LINK_TTL_MS), expiresInMinutes: LINK_TTL_MS / 60_000 });
+  }));
+
+  app.get('/api/tenants/:id/statement-link', rateLimit({ name: 'pdf-link', max: 60, windowMs: 10 * 60_000 }), h(async (req, res) => {
+    const tenantId = (req as any).params.id;
+    const a = req.auth as AuthContext | undefined;
+    const tenant = await store().get<Tenant>(COLLECTIONS.TENANTS, tenantId);
+    const owns = Boolean(tenant && a && (a.role === 'landlord' ? tenant.landlordId === a.userId : tenant.id === a.userId));
+    if (!tenant || !owns) return res.status(404).json({ error: 'Statement not found.' });
+    const wanted = str((req as any).query?.paymentId, 80) || undefined;
+    return res.json({ path: signedStatementPath(tenantId, wanted, LINK_TTL_MS), expiresInMinutes: LINK_TTL_MS / 60_000 });
   }));
 
   app.get('/api/tenants/:id/statement-pdf', rateLimit({ name: 'pdf', max: 60, windowMs: 10 * 60_000 }), h(async (req, res) => {

@@ -14,6 +14,7 @@ import type {
   Property, Unit, Tenant, Invoice, Quote, Payment, MaintenanceRequest, EmailLog, Landlord,
   SecurityLog, SecurityStatus, FinancialAuditEntry, UnaccountedPayment, BankStatementRecord
 } from '../types';
+import { saveFile, isNativeApp } from './nativeFiles';
 
 // ===========================================================================
 // Server location
@@ -27,6 +28,8 @@ export interface ServerStatusInfo {
   serverTime?: string;
   emailConfigured?: boolean;
   emailProvider?: string;
+  /** Plain-language reason e-mail is not working on the server, with the fix. */
+  emailProblem?: string;
 }
 
 const API_URL_KEY = 'estatemaster_api_url';
@@ -134,11 +137,12 @@ export async function testServerConnection(targetUrl?: string): Promise<ServerSt
     }
     let emailConfigured = false;
     let emailProvider = 'none';
+    let emailProblem: string | undefined;
     try {
       const er = await fetch(`${base}/api/email/status`, { cache: 'no-store' });
-      if (er.ok) { const ed = await er.json(); emailConfigured = Boolean(ed.isConfigured); emailProvider = ed.providerType || 'none'; }
+      if (er.ok) { const ed = await er.json(); emailConfigured = Boolean(ed.isConfigured); emailProvider = ed.providerType || 'none'; emailProblem = ed.problem || undefined; }
     } catch { /* optional */ }
-    return { connected: true, latencyMs: latency, message: 'Server connection verified and active.', serverTime: data.time || new Date().toISOString(), emailConfigured, emailProvider };
+    return { connected: true, latencyMs: latency, message: 'Server connection verified and active.', serverTime: data.time || new Date().toISOString(), emailConfigured, emailProvider, emailProblem };
   } catch (err: any) {
     const latencyMs = Date.now() - started;
     if (err?.name === 'AbortError') {
@@ -591,33 +595,56 @@ export async function fetchBankRails(): Promise<BankRailsResponse> {
   return get('/api/banks/rails');
 }
 
-/** PDFs need the bearer token, so they are fetched as a blob and handed to the browser. */
+/** PDFs need the bearer token, so they are fetched as a blob and then saved on the device (see nativeFiles.ts). */
 async function fetchPdfBlob(path: string): Promise<Blob> {
   const token = getSessionToken();
-  const res = await fetch(getApiUrl(path), { headers: token ? { Authorization: `Bearer ${token}` } : {}, cache: 'no-store' });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SERVER_WAKE_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetch(getApiUrl(path), { headers: token ? { Authorization: `Bearer ${token}` } : {}, cache: 'no-store', signal: controller.signal });
+  } catch (err: any) {
+    throw new ApiError(err?.name === 'AbortError'
+      ? 'The server took too long to send the document (free servers can take a minute to wake up). Please try again.'
+      : 'Cannot reach the EstateMaster server to download the document. Check your internet connection and try again.', 0);
+  } finally {
+    clearTimeout(timer);
+  }
   if (!res.ok) {
     const j = await res.json().catch(() => ({}));
     throw new ApiError(j?.error || `Could not download the document (${res.status})`, res.status, j);
   }
-  return res.blob();
+  const blob = await res.blob();
+  if (!blob.size) throw new ApiError('The server sent an empty document. Please try again.', 502);
+  return blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' });
+}
+
+/**
+ * Downloads a PDF the signed-in user owns and saves it on the device.
+ * If the phone's file saving fails, the last resort is a short-lived signed link opened in the phone's own browser,
+ * which downloads it normally. Real problems (not signed in, not found, no network) are thrown so the screen can show them.
+ */
+async function downloadPdf(pdfPath: string, linkPath: string, filename: string): Promise<void> {
+  const blob = await fetchPdfBlob(pdfPath);
+  try {
+    await saveFile(blob, filename, { dialogTitle: 'Save or open your PDF' });
+  } catch (err) {
+    if (!isNativeApp()) throw err;
+    const link = await get<{ path: string }>(linkPath);
+    if (!link?.path) throw err;
+    window.open(getApiUrl(link.path), '_blank');
+  }
 }
 
 export async function downloadReceiptPdf(paymentId: string, filename = 'EstateMaster_Receipt.pdf'): Promise<void> {
-  saveBlob(await fetchPdfBlob(`/api/payments/${encodeURIComponent(paymentId)}/receipt-pdf`), filename);
+  const id = encodeURIComponent(paymentId);
+  await downloadPdf(`/api/payments/${id}/receipt-pdf`, `/api/payments/${id}/receipt-link`, filename);
 }
 
 export async function downloadStatementPdf(tenantId: string, paymentId?: string, filename = 'EstateMaster_Statement.pdf'): Promise<void> {
   const q = paymentId ? `?paymentId=${encodeURIComponent(paymentId)}` : '';
-  saveBlob(await fetchPdfBlob(`/api/tenants/${encodeURIComponent(tenantId)}/statement-pdf${q}`), filename);
-}
-
-function saveBlob(blob: Blob, filename: string) {
-  if (typeof document === 'undefined') return;
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url; a.download = filename; a.rel = 'noopener';
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  const id = encodeURIComponent(tenantId);
+  await downloadPdf(`/api/tenants/${id}/statement-pdf${q}`, `/api/tenants/${id}/statement-link${q}`, filename);
 }
 
 // ===========================================================================
@@ -651,7 +678,7 @@ export async function deleteTenantAccount(tenantId: string): Promise<boolean> { 
 export async function fetchInvoices(): Promise<Invoice[]> { return get('/api/invoices'); }
 export async function createInvoice(data: any): Promise<Invoice> { return post('/api/invoices/generate', data); }
 export async function sendInvoiceEmail(invoiceId: string, _recipientEmail?: string): Promise<{
-  success: boolean; serialNumber: string; recipientEmail: string; externalDelivered: boolean; invoice?: Invoice; message?: string;
+  success: boolean; serialNumber: string; recipientEmail: string; externalDelivered: boolean; deliveryStatus?: 'delivered' | 'pending' | 'failed' | 'simulated_fallback'; invoice?: Invoice; message?: string;
 }> {
   // The server always uses the tenant's registered address (the endpoint is not a mail relay).
   return post(`/api/invoices/${encodeURIComponent(invoiceId)}/send-email`, {});

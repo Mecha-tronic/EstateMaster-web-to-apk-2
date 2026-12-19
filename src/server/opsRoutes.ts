@@ -61,9 +61,13 @@ export function registerOpsRoutes(app: App) {
   // ------------------------------------------------------------ e-mail
   app.get('/api/email/status', h(async (_req, res) => {
     const c = getEmailConfig();
+    // Never exposes keys or addresses: only whether e-mail works and, if not, what to change.
     return res.json({
-      isConfigured: c.isConfigured, providerType: c.providerType,
-      message: c.isConfigured ? 'External email delivery is active.' : 'External email delivery is not configured; messages are kept in the in-app inbox only.'
+      isConfigured: c.isConfigured, providerType: c.providerType, transport: c.transport,
+      problem: c.problem,
+      message: c.problem ? c.problem
+        : c.isConfigured ? 'External email delivery is active.'
+        : 'External email delivery is not configured; messages are kept in the in-app inbox only. Set BREVO_API_KEY and EMAIL_FROM on the server (see docs/DEPLOY_SERVER.md).'
     });
   }));
 
@@ -72,10 +76,14 @@ export function registerOpsRoutes(app: App) {
     // Only ever to the signed-in landlord's own address (this is not a relay).
     const r = await dispatchSystemEmail({
       recipientEmail: auth.user.email, recipientName: (auth.user as Landlord).name, landlordId: auth.userId, emailType: 'System Diagnostics', prefix: 'SEC',
-      subject: 'EstateMaster delivery test', bodyHtml: '<p>This is a delivery test from your EstateMaster server. If you can read this, email delivery works.</p>'
+      subject: 'EstateMaster delivery test', bodyHtml: '<p>This is a delivery test from your EstateMaster server. If you can read this, email delivery works.</p>',
+      retry: false // the person is waiting for the answer, so report the first attempt as it is
     });
-    return res.json({ success: true, serialNumber: r.serialNumber, externalDelivered: r.externalDelivered, emailLog: r.emailLog,
-      message: r.externalDelivered ? `Test email delivered to ${auth.user.email}.` : 'Test email logged in the in-app inbox (SMTP is not configured).' });
+    const ok = r.externalDelivered;
+    return res.json({ success: ok, serialNumber: r.serialNumber, externalDelivered: ok, deliveryStatus: r.deliveryStatus, emailLog: r.emailLog,
+      message: ok ? `Test email delivered to ${auth.user.email}.`
+        : r.deliveryStatus === 'simulated_fallback' ? `No email was sent: ${getEmailConfig().problem || 'email sending is not set up on this server.'}`
+        : `The test email could not be sent. ${r.emailLog.deliveryHint || r.emailLog.deliveryError || 'Please try again.'}` });
   }));
 
   app.get('/api/emails', h(async (req, res) => {

@@ -314,6 +314,10 @@ export interface EmailLog {
   externalDeliveryStatus?: 'delivered' | 'failed' | 'simulated_fallback' | 'pending';
   deliveryMessageId?: string;
   deliveryError?: string;
+  /** Plain-language reason and fix when delivery failed (shown to the landlord). */
+  deliveryHint?: string;
+  /** How many times the server has tried to send this message. */
+  deliveryAttempts?: number;
 }
 
 export interface AiQuoteRequest {

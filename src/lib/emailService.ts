@@ -37,43 +37,62 @@ function headerSafe(value: unknown, max = 200): string {
   return String(value ?? '').replace(/[\r\n\u0000-\u001f"<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
+export type EmailProviderType = 'brevo' | 'resend' | 'gmail' | 'custom_smtp' | 'none';
+
+/** How long any single send may take. A hung connection must fail fast, not hold a request open for minutes. */
+const SMTP_TIMEOUTS = { connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 20_000, dnsTimeout: 8_000 };
+const HTTP_SEND_TIMEOUT_MS = 15_000;
+
 /**
- * Resolves SMTP configuration from environment variables.
- * Supports standard SMTP (Host/Port/User/Pass), Gmail App Passwords, and Resend.
+ * Resolves e-mail configuration from environment variables.
+ *
+ * Providers, in the order they are picked:
+ *   1. BREVO_API_KEY  + EMAIL_FROM   - sends over HTTPS (port 443). Free (300/day, no card). Works on free hosts.
+ *   2. RESEND_API_KEY + EMAIL_FROM   - sends over HTTPS. Needs a verified domain to reach other people.
+ *   3. GMAIL_USER + GMAIL_APP_PASSWORD - SMTP.   4. SMTP_HOST/SMTP_USER/SMTP_PASS - SMTP.
+ * SMTP needs the host to allow outbound mail ports; Render's free web services block ports 25, 465 and 587.
  */
 export function getEmailConfig() {
-  // 1. Check direct Gmail App Password
-  const gmailUser = process.env.GMAIL_USER;
-  const gmailPass = process.env.GMAIL_APP_PASSWORD;
-
-  // 2. Check Resend API key (via Resend SMTP)
-  const resendApiKey = process.env.RESEND_API_KEY;
-
-  // 3. Check standard SMTP credentials
-  const smtpHost = process.env.SMTP_HOST;
-  const smtpPort = process.env.SMTP_PORT ? parseInt(process.env.SMTP_PORT, 10) : 587;
+  const clean = (v?: string) => (v ?? '').trim();
+  const brevoApiKey = clean(process.env.BREVO_API_KEY);
+  const resendApiKey = clean(process.env.RESEND_API_KEY);
+  const gmailUser = clean(process.env.GMAIL_USER);
+  const gmailPass = clean(process.env.GMAIL_APP_PASSWORD);
+  const smtpHost = clean(process.env.SMTP_HOST);
+  const parsedPort = parseInt(clean(process.env.SMTP_PORT), 10);
+  const smtpPort = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 587;
   const smtpSecure = process.env.SMTP_SECURE === 'true' || smtpPort === 465;
-  const smtpUser = process.env.SMTP_USER;
-  const smtpPass = process.env.SMTP_PASS;
-  const smtpFrom = process.env.SMTP_FROM || (gmailUser ? `"EstateMaster Kenya" <${gmailUser}>` : `"EstateMaster Kenya" <notifications@estatemaster.co.ke>`);
+  const smtpUser = clean(process.env.SMTP_USER);
+  const smtpPass = clean(process.env.SMTP_PASS);
+  const explicitFrom = clean(process.env.EMAIL_FROM) || clean(process.env.SMTP_FROM);
+  const smtpFrom = explicitFrom || (gmailUser ? `"EstateMaster Kenya" <${gmailUser}>` : `"EstateMaster Kenya" <notifications@estatemaster.co.ke>`);
 
-  let isConfigured = false;
-  let providerType: 'gmail' | 'resend' | 'custom_smtp' | 'none' = 'none';
+  let providerType: EmailProviderType = 'none';
+  let problem: string | undefined;
+  if (brevoApiKey) providerType = 'brevo';
+  else if (resendApiKey) providerType = 'resend';
+  else if (gmailUser && gmailPass) providerType = 'gmail';
+  else if (smtpHost && smtpUser && smtpPass) providerType = 'custom_smtp';
 
-  if (gmailUser && gmailPass) {
-    isConfigured = true;
-    providerType = 'gmail';
-  } else if (resendApiKey) {
-    isConfigured = true;
-    providerType = 'resend';
-  } else if (smtpHost && smtpUser && smtpPass) {
-    isConfigured = true;
-    providerType = 'custom_smtp';
+  // An API provider rejects every message from a sender it has not verified, so a missing sender is a setup error.
+  if ((providerType === 'brevo' || providerType === 'resend') && !parseFrom(explicitFrom)) {
+    problem = 'EMAIL_FROM is missing or not an email address. Set it to the sender you verified, for example: EstateMaster <you@example.com>';
+    providerType = 'none';
+  }
+  const transport: 'https' | 'smtp' | 'none' = providerType === 'brevo' || providerType === 'resend' ? 'https' : providerType === 'none' ? 'none' : 'smtp';
+  // Render sets RENDER=true. Its free web services cannot open SMTP connections at all.
+  const hostBlocksSmtp = transport === 'smtp' && Boolean(process.env.RENDER);
+  if (hostBlocksSmtp && !problem) {
+    problem = "This server runs on Render. Render's free plan blocks the mail ports (25, 465, 587), so Gmail/SMTP cannot send from here. Use BREVO_API_KEY (it sends over the normal web port) or move to a paid Render instance.";
   }
 
   return {
-    isConfigured,
+    isConfigured: providerType !== 'none',
     providerType,
+    transport,
+    problem,
+    hostBlocksSmtp,
+    brevoApiKey,
     gmailUser,
     gmailPass,
     resendApiKey,
@@ -82,15 +101,77 @@ export function getEmailConfig() {
     smtpSecure,
     smtpUser,
     smtpPass,
-    smtpFrom
+    smtpFrom,
+    from: explicitFrom
   };
 }
 
+/** Splits `"Name" <a@b.com>` or `a@b.com` into its parts. Returns null if there is no valid address. */
+export function parseFrom(raw: string): { name: string; email: string } | null {
+  const text = String(raw || '').trim();
+  const m = /^\s*"?([^"<]*?)"?\s*<\s*([^<>\s]+@[^<>\s]+)\s*>\s*$/.exec(text);
+  const email = (m ? m[2] : text).trim();
+  if (!/^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(email)) return null;
+  return { name: headerSafe(m ? m[1] : '', 80) || 'EstateMaster Kenya', email };
+}
+
+/** What went wrong with a send, in words a non-technical owner can act on. `transient` = worth trying again later. */
+export interface EmailFailure { message: string; hint: string; transient: boolean }
+
+export class EmailSendError extends Error {
+  status?: number;
+  code?: string;
+  constructor(message: string, opts: { status?: number; code?: string } = {}) {
+    super(message);
+    this.name = 'EmailSendError';
+    this.status = opts.status;
+    this.code = opts.code;
+  }
+}
+
+export function classifyEmailError(err: any, provider: EmailProviderType = 'none'): EmailFailure {
+  const message = String(err?.message || err || 'Unknown error').slice(0, 300);
+  const text = message.toLowerCase();
+  const status: number | undefined = typeof err?.status === 'number' ? err.status : undefined;
+  const code = String(err?.code || '').toUpperCase();
+  const smtpCode: number | undefined = typeof err?.responseCode === 'number' ? err.responseCode : undefined;
+  const onRender = Boolean(process.env.RENDER);
+
+  if (['ETIMEDOUT', 'ECONNECTION', 'ESOCKET', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'ECONNRESET', 'ENOTFOUND', 'EDNS', 'ENETWORK'].includes(code) || /timed? ?out|timeout/.test(text)) {
+    const isSmtp = provider === 'gmail' || provider === 'custom_smtp';
+    return {
+      message, transient: true,
+      hint: isSmtp && onRender
+        ? "The server could not reach the mail server. Render's free plan blocks the mail ports (25, 465, 587). Use BREVO_API_KEY instead, which sends over the normal web port."
+        : isSmtp ? 'The server could not reach the mail server. Check SMTP_HOST and SMTP_PORT, and that the host allows outgoing mail.'
+        : 'The server could not reach the email service in time. This is usually temporary.'
+    };
+  }
+  if (code === 'EAUTH' || smtpCode === 535 || smtpCode === 534) {
+    return { message, transient: false, hint: 'The mail login was refused. Check the username and password (Gmail needs an App Password, not your normal password).' };
+  }
+  if (status === 401 || status === 403) {
+    if (/\bip\b/.test(text)) return { message, transient: false, hint: "Brevo blocked this server's IP address. In Brevo open Settings > Security > Authorized IPs and turn off blocking for API keys (a free Render server's address changes)." };
+    return { message, transient: false, hint: `The ${provider === 'resend' ? 'RESEND_API_KEY' : 'BREVO_API_KEY'} was refused. Check that it is copied in full and has not been deleted.` };
+  }
+  if (status === 400 && /sender|from/.test(text)) {
+    return { message, transient: false, hint: 'The sender address in EMAIL_FROM is not verified with the email service. Verify it there (Brevo: Senders, Domains & Dedicated IPs > Senders), then try again.' };
+  }
+  if (status === 429 || (status !== undefined && status >= 500) || (smtpCode !== undefined && smtpCode >= 400 && smtpCode < 500)) {
+    return { message, transient: true, hint: 'The email service is busy or temporarily unavailable. The server will try again.' };
+  }
+  if (smtpCode !== undefined || status !== undefined) {
+    return { message, transient: false, hint: 'The email service refused this message (for example the recipient address does not exist).' };
+  }
+  return { message, transient: false, hint: 'The message could not be sent.' };
+}
+
 /**
- * Lazily initializes and returns the nodemailer transporter.
+ * Lazily initializes and returns the nodemailer transporter (SMTP providers only).
  */
 export function getTransporter(): Transporter | null {
   const config = getEmailConfig();
+  if (config.transport !== 'smtp') return null;
   const configSignature = JSON.stringify({
     provider: config.providerType,
     host: config.smtpHost,
@@ -103,50 +184,91 @@ export function getTransporter(): Transporter | null {
     return transporterInstance;
   }
 
-  if (!config.isConfigured) {
-    return null;
-  }
-
   try {
-    if (config.providerType === 'gmail' && config.gmailUser && config.gmailPass) {
+    if (config.providerType === 'gmail') {
       transporterInstance = loadNodemailer().createTransport({
         service: 'gmail',
-        auth: {
-          user: config.gmailUser,
-          pass: config.gmailPass
-        }
+        ...SMTP_TIMEOUTS,
+        auth: { user: config.gmailUser, pass: config.gmailPass }
       });
-    } else if (config.providerType === 'resend' && config.resendApiKey) {
-      transporterInstance = loadNodemailer().createTransport({
-        host: 'smtp.resend.com',
-        port: 465,
-        secure: true,
-        auth: {
-          user: 'resend',
-          pass: config.resendApiKey
-        }
-      });
-    } else if (config.smtpHost && config.smtpUser && config.smtpPass) {
+    } else {
       transporterInstance = loadNodemailer().createTransport({
         host: config.smtpHost,
         port: config.smtpPort,
         secure: config.smtpSecure,
-        auth: {
-          user: config.smtpUser,
-          pass: config.smtpPass
-        },
-        tls: {
-          rejectUnauthorized: false // Allow self-signed or enterprise proxies
-        }
+        ...SMTP_TIMEOUTS,
+        auth: { user: config.smtpUser, pass: config.smtpPass },
+        // Certificates are checked. Only a self-signed internal mail server needs SMTP_ALLOW_SELF_SIGNED=true.
+        ...(process.env.SMTP_ALLOW_SELF_SIGNED === 'true' ? { tls: { rejectUnauthorized: false } } : {})
       });
     }
-
     lastSmtpCheckConfig = configSignature;
     return transporterInstance;
   } catch (err) {
     console.error('[EmailService] Error creating nodemailer transporter:', err);
     return null;
   }
+}
+
+type Attachment = { filename: string; content?: any; path?: string; contentType?: string; encoding?: string };
+
+function attachmentBase64(a: Attachment): string | null {
+  const c = a.content;
+  if (Buffer.isBuffer(c)) return c.toString('base64');
+  if (c instanceof Uint8Array) return Buffer.from(c).toString('base64');
+  if (typeof c === 'string') return Buffer.from(c, a.encoding === 'base64' ? 'base64' : 'utf8').toString('base64');
+  return null;
+}
+
+async function postJson(url: string, headers: Record<string, string>, payload: unknown): Promise<any> {
+  const limitMs = Number(process.env.EMAIL_HTTP_TIMEOUT_MS) > 0 ? Number(process.env.EMAIL_HTTP_TIMEOUT_MS) : HTTP_SEND_TIMEOUT_MS;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), limitMs);
+  try {
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...headers }, body: JSON.stringify(payload), signal: ctl.signal });
+    const text = await res.text().catch(() => '');
+    let data: any = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+    if (!res.ok) {
+      const reason = data?.message || data?.error?.message || data?.error || data?.name || text.slice(0, 200) || `HTTP ${res.status}`;
+      throw new EmailSendError(String(reason), { status: res.status });
+    }
+    return data;
+  } catch (err: any) {
+    if (err instanceof EmailSendError) throw err;
+    if (err?.name === 'AbortError') throw new EmailSendError(`The email service did not answer within ${Math.round(limitMs / 1000) || 1} seconds`, { code: 'ETIMEDOUT' });
+    throw new EmailSendError(String(err?.message || 'network error'), { code: String(err?.cause?.code || 'ENETWORK') });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Sends one message over an HTTPS e-mail API (Brevo or Resend). Returns the provider's message id. */
+async function sendViaHttpsApi(config: ReturnType<typeof getEmailConfig>, m: {
+  to: { name: string; address: string }; subject: string; html: string; serial: string; attachments?: Attachment[];
+}): Promise<string | undefined> {
+  const sender = parseFrom(config.from)!;
+  const files = (m.attachments || []).map((a) => ({ name: a.filename, b64: attachmentBase64(a), type: a.contentType })).filter((a) => a.b64);
+  if (config.providerType === 'brevo') {
+    const data = await postJson('https://api.brevo.com/v3/smtp/email', { 'api-key': config.brevoApiKey }, {
+      sender: { name: sender.name, email: sender.email },
+      to: [{ email: m.to.address, name: m.to.name || undefined }],
+      subject: m.subject,
+      htmlContent: m.html,
+      ...(files.length ? { attachment: files.map((f) => ({ name: f.name, content: f.b64 })) } : {}),
+      headers: { 'X-EstateMaster-Serial-Number': m.serial }
+    });
+    return data?.messageId;
+  }
+  const data = await postJson('https://api.resend.com/emails', { Authorization: `Bearer ${config.resendApiKey}` }, {
+    from: `${sender.name} <${sender.email}>`,
+    to: [m.to.address],
+    subject: m.subject,
+    html: m.html,
+    ...(files.length ? { attachments: files.map((f) => ({ filename: f.name, content: f.b64 })) } : {}),
+    headers: { 'X-EstateMaster-Serial-Number': m.serial }
+  });
+  return data?.id;
 }
 
 /**
@@ -271,9 +393,11 @@ export function wrapInEstateMasterTemplate(
 }
 
 /**
- * Sends real email to personalized recipient address with unique serial number.
- * If SMTP credentials are configured, dispatches real SMTP email;
- * Otherwise, records detailed simulated dispatch for reliable offline/sandbox operations.
+ * Sends one e-mail with a unique serial number, with a single attempt and a hard time limit.
+ * - configured and accepted by the provider -> externalDelivered: true
+ * - configured but refused / unreachable    -> status 'failed' with a plain-language `errorHint` (and `transient`)
+ * - not configured                          -> status 'not_configured'; the message only exists in the in-app inbox
+ * Retrying is the caller's job (see mailer.ts), because only the caller knows if the message is still worth sending.
  */
 export async function sendPersonalizedEmail(options: {
   recipientEmail: string;
@@ -283,19 +407,16 @@ export async function sendPersonalizedEmail(options: {
   emailType: EmailLog['emailType'];
   serialNumber?: string;
   documentId?: string;
-  attachments?: Array<{
-    filename: string;
-    content?: any;
-    path?: string;
-    contentType?: string;
-    encoding?: string;
-  }>;
+  attachments?: Attachment[];
 }): Promise<{
   success: boolean;
   serialNumber: string;
   externalDelivered: boolean;
+  status: 'delivered' | 'failed' | 'not_configured';
   messageId?: string;
   error?: string;
+  errorHint?: string;
+  transient?: boolean;
   providerType: string;
 }> {
   const serialNumber = options.serialNumber || generateUniqueSerialNumber(
@@ -308,7 +429,6 @@ export async function sendPersonalizedEmail(options: {
   );
 
   const config = getEmailConfig();
-  const transporter = getTransporter();
 
   // If body is not already a complete HTML document, wrap in official branded template
   const completeHtml = options.bodyHtml.includes('<html')
@@ -321,14 +441,34 @@ export async function sendPersonalizedEmail(options: {
         options.emailType.toUpperCase()
       );
 
-  if (transporter && config.isConfigured) {
-    try {
-      console.log(`[EmailService] Attempting real SMTP email delivery to ${options.recipientEmail} (${options.subject})...`);
-      
+  if (!config.isConfigured) {
+    console.log(`[EmailService] No email provider configured. Message ${serialNumber} for ${options.recipientEmail} is kept in the app inbox only.${config.problem ? ` Setup problem: ${config.problem}` : ''}`);
+    return {
+      success: true,
+      serialNumber,
+      externalDelivered: false,
+      status: 'not_configured',
+      error: config.problem || 'Email delivery is not set up on this server (the message is kept in the app inbox only).',
+      errorHint: config.problem,
+      providerType: 'stored_in_app'
+    };
+  }
+
+  const to = { name: headerSafe(options.recipientName, 120), address: headerSafe(options.recipientEmail, 254).replace(/\s/g, '') };
+  const subject = `${headerSafe(options.subject, 240)} [${headerSafe(serialNumber, 40)}]`;
+  const started = Date.now();
+  try {
+    console.log(`[EmailService] Sending ${options.emailType} to ${to.address} via ${config.providerType}...`);
+    let messageId: string | undefined;
+    if (config.transport === 'https') {
+      messageId = await sendViaHttpsApi(config, { to, subject, html: completeHtml, serial: serialNumber, attachments: options.attachments });
+    } else {
+      const transporter = getTransporter();
+      if (!transporter) throw new EmailSendError('The mail transport could not be created', { code: 'ECONFIG' });
       const info = await transporter.sendMail({
         from: config.smtpFrom,
-        to: { name: headerSafe(options.recipientName, 120), address: headerSafe(options.recipientEmail, 254).replace(/\s/g, '') },
-        subject: `${headerSafe(options.subject, 240)} [${headerSafe(serialNumber, 40)}]`,
+        to,
+        subject,
         html: completeHtml,
         attachments: options.attachments,
         headers: {
@@ -337,33 +477,22 @@ export async function sendPersonalizedEmail(options: {
           'X-Priority': options.emailType === 'Security OTP' || options.emailType === 'Security Alert' ? '1' : '3'
         }
       });
-
-      console.log(`[EmailService] ✅ Successfully delivered real external email to ${options.recipientEmail}! Message ID: ${info.messageId}`);
-      return {
-        success: true,
-        serialNumber,
-        externalDelivered: true,
-        messageId: info.messageId,
-        providerType: config.providerType
-      };
-    } catch (sendErr: any) {
-      console.error(`[EmailService] ⚠️ SMTP delivery failed for ${options.recipientEmail}:`, sendErr.message);
-      return {
-        success: true,
-        serialNumber,
-        externalDelivered: false,
-        error: sendErr.message,
-        providerType: config.providerType
-      };
+      messageId = info.messageId;
     }
-  } else {
-    console.log(`[EmailService] ℹ️ SMTP credentials not configured in environment. Generated official serialized email for ${options.recipientEmail} with Serial No: ${serialNumber}`);
+    console.log(`[EmailService] Delivered to ${to.address} in ${Date.now() - started} ms (id ${messageId || 'n/a'}).`);
+    return { success: true, serialNumber, externalDelivered: true, status: 'delivered', messageId, providerType: config.providerType };
+  } catch (sendErr: any) {
+    const failure = classifyEmailError(sendErr, config.providerType);
+    console.error(`[EmailService] Delivery to ${to.address} failed after ${Date.now() - started} ms: ${failure.message}`);
     return {
       success: true,
       serialNumber,
       externalDelivered: false,
-      error: 'SMTP not configured in environment (stored in app inbox & simulated securely)',
-      providerType: 'stored_in_app'
+      status: 'failed',
+      error: failure.message,
+      errorHint: failure.hint,
+      transient: failure.transient,
+      providerType: config.providerType
     };
   }
 }

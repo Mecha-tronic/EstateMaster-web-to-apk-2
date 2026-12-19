@@ -20,7 +20,7 @@ delete process.env.BANK_WEBHOOKS_ALLOW_UNSIGNED_DEV;
 const { MemoryStore, setStore, getStore } = await import('../src/server/store.ts');
 const { COLLECTIONS } = await import('../src/server/db.ts');
 const { registerAllRoutes } = await import('../src/server/routes.ts');
-const { apiGate, createSession } = await import('../src/server/auth.ts');
+const { apiGate, createSession, verifyLink } = await import('../src/server/auth.ts');
 const { createPasswordCredential, newId, LOCKOUT_THRESHOLD } = await import('../src/lib/security.ts');
 const { makePaymentReference, subscriptionReferenceFor } = await import('../src/server/bankRoutes.ts');
 const { runStartupMigration } = await import('../src/server/migrate.ts');
@@ -1292,6 +1292,129 @@ describe('per-landlord M-Pesa collection', () => {
 import { after } from 'node:test';
 after(() => { console.log = realLog; });
 void createSession;
+
+// =============================================================================================
+describe('e-mail status, honest invoice sending and PDF links for the phone app', () => {
+  const MAIL_KEYS = ['BREVO_API_KEY', 'RESEND_API_KEY', 'GMAIL_USER', 'GMAIL_APP_PASSWORD', 'SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'EMAIL_FROM', 'SMTP_FROM', 'RENDER', 'EMAIL_RETRY_DELAYS_MS'];
+  const savedMail: Record<string, string | undefined> = {};
+  let realFetch: typeof fetch;
+  let mailCalls = 0;
+  beforeEach(() => {
+    for (const k of MAIL_KEYS) { savedMail[k] = process.env[k]; delete process.env[k]; }
+    realFetch = globalThis.fetch; mailCalls = 0;
+  });
+  after(() => { globalThis.fetch = realFetch; });
+  const restore = () => { globalThis.fetch = realFetch; for (const k of MAIL_KEYS) { if (savedMail[k] === undefined) delete process.env[k]; else process.env[k] = savedMail[k]; } };
+  const t = (name: string, fn: () => Promise<void>) => test(name, async () => { try { await fn(); } finally { restore(); } });
+  const provider = (status: number, body: any) => {
+    globalThis.fetch = (async () => { mailCalls++; return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }); }) as any;
+  };
+
+  t('/api/email/status and /api/health say whether e-mail works and what to change, without exposing secrets', async () => {
+    const none = (await call('GET', '/api/email/status')).body;
+    assert.equal(none.isConfigured, false); assert.match(none.message, /BREVO_API_KEY/);
+    process.env.BREVO_API_KEY = 'xkeysib-secret-value';
+    const noFrom = (await call('GET', '/api/email/status')).body;
+    assert.equal(noFrom.isConfigured, false); assert.match(noFrom.problem, /EMAIL_FROM/);
+    process.env.EMAIL_FROM = 'EstateMaster <owner@example.com>';
+    const ok = await call('GET', '/api/email/status');
+    assert.equal(ok.body.isConfigured, true); assert.equal(ok.body.providerType, 'brevo');
+    assert.ok(!JSON.stringify(ok.body).includes('xkeysib-secret-value') && !JSON.stringify(ok.body).includes('owner@example.com'));
+    const health = (await call('GET', '/api/health')).body;
+    assert.equal(health.emailConfigured, true); assert.equal(health.emailProvider, 'brevo');
+    assert.ok(!JSON.stringify(health).includes('xkeysib-secret-value'));
+  });
+
+  t('sending an invoice tells the landlord what really happened (not set up / emailed / still trying)', async () => {
+    const l = await seedLandlord();
+    const { tenant } = await seedUnitAndTenant(l, 'M1');
+    const inv = await seedInvoice(l, tenant);
+    const tok = await tokenFor(l, 'landlord');
+
+    const notSetUp = await call('POST', `/api/invoices/${inv.id}/send-email`, { token: tok });
+    assert.equal(notSetUp.status, 200);
+    assert.equal(notSetUp.body.success, false); assert.equal(notSetUp.body.deliveryStatus, 'simulated_fallback');
+    assert.match(notSetUp.body.message, /NOT emailed/);
+    assert.equal((await getStore().get<any>(COLLECTIONS.INVOICES, inv.id))!.emailedToTenant, false);
+
+    process.env.BREVO_API_KEY = 'xkeysib-test'; process.env.EMAIL_FROM = 'EstateMaster <owner@example.com>';
+    provider(201, { messageId: 'm-ok' });
+    const sent = await call('POST', `/api/invoices/${inv.id}/send-email`, { token: tok });
+    assert.equal(sent.body.success, true); assert.equal(sent.body.deliveryStatus, 'delivered'); assert.match(sent.body.message, /was emailed to/);
+    const stored: any = await getStore().get(COLLECTIONS.INVOICES, inv.id);
+    assert.equal(stored.emailedToTenant, true); assert.equal(stored.externalDeliveryStatus, 'delivered');
+
+    process.env.EMAIL_RETRY_DELAYS_MS = '600000'; // retry far in the future so the test does not wait
+    provider(503, { message: 'unavailable' });
+    const later = await call('POST', `/api/invoices/${inv.id}/send-email`, { token: tok });
+    assert.equal(later.body.deliveryStatus, 'pending'); assert.match(later.body.message, /keep trying/);
+
+    provider(401, { message: 'Key not found' });
+    const refused = await call('POST', `/api/invoices/${inv.id}/send-email`, { token: tok });
+    assert.equal(refused.body.success, false); assert.equal(refused.body.deliveryStatus, 'failed'); assert.match(refused.body.message, /BREVO_API_KEY/);
+    assert.equal((await getStore().get<any>(COLLECTIONS.INVOICES, inv.id))!.emailedToTenant, false);
+  });
+
+  t('the delivery test e-mail reports the real outcome and the exact fix', async () => {
+    const l = await seedLandlord();
+    const tok = await tokenFor(l, 'landlord');
+    const none = await call('POST', '/api/email/send-test', { token: tok });
+    assert.equal(none.body.success, false); assert.match(none.body.message, /No email was sent/);
+    process.env.BREVO_API_KEY = 'xkeysib-test'; process.env.EMAIL_FROM = 'owner@example.com';
+    provider(401, { message: 'We have detected you are using an unrecognised IP address' });
+    const blocked = await call('POST', '/api/email/send-test', { token: tok });
+    assert.equal(blocked.body.success, false); assert.match(blocked.body.message, /Authorized IPs/);
+    assert.equal(mailCalls, 1, 'a test is one attempt, not a retry loop');
+    provider(201, { messageId: 'm' });
+    assert.equal((await call('POST', '/api/email/send-test', { token: tok })).body.success, true);
+  });
+
+  async function seedPayment(l: any, tenant: any) {
+    const id = newId('pay');
+    await getStore().set(COLLECTIONS.PAYMENTS, id, { id, landlordId: l.id, tenantId: tenant.id, amount: 1000, status: 'Completed', paymentDate: '2026-10-02', referenceCode: 'REF-LINK-1', paymentMethod: 'Cash' });
+    return id;
+  }
+  const linkParts = (path: string) => { const u = new URL(path, 'https://x.example'); return { pathname: u.pathname, exp: u.searchParams.get('exp'), sig: u.searchParams.get('sig'), paymentId: u.searchParams.get('paymentId') }; };
+
+  t('only the owner can get a short-lived signed receipt link, and it verifies for exactly that receipt', async () => {
+    const l = await seedLandlord(), other = await seedLandlord();
+    const a = await seedUnitAndTenant(l, 'L1'), b = await seedUnitAndTenant(l, 'L2');
+    const payId = await seedPayment(l, a.tenant);
+    const lTok = await tokenFor(l, 'landlord'), aTok = await tokenFor(a.tenant, 'tenant'), bTok = await tokenFor(b.tenant, 'tenant'), oTok = await tokenFor(other, 'landlord');
+
+    assert.equal((await call('GET', `/api/payments/${payId}/receipt-link`)).status, 401);
+    for (const tok of [bTok, oTok]) assert.equal((await call('GET', `/api/payments/${payId}/receipt-link`, { token: tok })).status, 404);
+    assert.equal((await call('GET', `/api/payments/nope/receipt-link`, { token: lTok })).status, 404);
+
+    for (const tok of [lTok, aTok]) {
+      const r = await call('GET', `/api/payments/${payId}/receipt-link`, { token: tok });
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      const p = linkParts(r.body.path);
+      assert.equal(p.pathname, `/api/payments/${payId}/receipt-pdf`);
+      assert.equal(verifyLink(`receipt:${payId}`, p.exp, p.sig), true);
+      assert.equal(verifyLink(`receipt:${payId}x`, p.exp, p.sig), false, 'not valid for another receipt');
+      const mins = (Number(p.exp) - Date.now()) / 60_000;
+      assert.ok(mins > 8 && mins <= 10.1, `expires in about 10 minutes, got ${mins.toFixed(1)}`);
+    }
+  });
+
+  t('statement links follow the same ownership rule', async () => {
+    const l = await seedLandlord(), other = await seedLandlord();
+    const a = await seedUnitAndTenant(l, 'S1'), b = await seedUnitAndTenant(l, 'S2');
+    const payId = await seedPayment(l, a.tenant);
+    const lTok = await tokenFor(l, 'landlord'), aTok = await tokenFor(a.tenant, 'tenant'), bTok = await tokenFor(b.tenant, 'tenant'), oTok = await tokenFor(other, 'landlord');
+    assert.equal((await call('GET', `/api/tenants/${a.tenant.id}/statement-link`)).status, 401);
+    for (const tok of [bTok, oTok]) assert.equal((await call('GET', `/api/tenants/${a.tenant.id}/statement-link`, { token: tok })).status, 404);
+    for (const tok of [lTok, aTok]) {
+      const r = await call('GET', `/api/tenants/${a.tenant.id}/statement-link`, { token: tok, query: { paymentId: payId } });
+      assert.equal(r.status, 200);
+      const p = linkParts(r.body.path);
+      assert.equal(p.pathname, `/api/tenants/${a.tenant.id}/statement-pdf`); assert.equal(p.paymentId, payId);
+      assert.equal(verifyLink(`statement:${a.tenant.id}`, p.exp, p.sig), true);
+      assert.equal(verifyLink(`statement:${b.tenant.id}`, p.exp, p.sig), false);
+    }
+  });
+});
 
 // =============================================================================================
 describe('photos picked from a phone', () => {

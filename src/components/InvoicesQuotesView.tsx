@@ -26,6 +26,7 @@ import {
   Wrench
 } from 'lucide-react';
 import { generateAiQuote, sendInvoiceEmail } from '../lib/api';
+import { saveFile, isNativeApp } from '../lib/nativeFiles';
 
 interface InvoicesQuotesViewProps {
   invoices: Invoice[];
@@ -215,12 +216,14 @@ export const InvoicesQuotesView: React.FC<InvoicesQuotesViewProps> = ({
       const targetTenant = tenants.find(t => t.id === inv.tenantId || t.fullName?.toLowerCase() === inv.tenantName?.toLowerCase());
       const recipient = inv.tenantEmail || targetTenant?.email;
       const res = await sendInvoiceEmail(inv.id, recipient);
+      // The server says what really happened (emailed / still trying / not set up / failed), so the toast never overstates it.
+      const ok = res.success !== false;
       setDirectSendToast({
-        type: 'success',
-        message: `✅ Invoice #${inv.invoiceNumber} successfully dispatched to ${res.recipientEmail || recipient} with official PDF statement! (Serial: ${res.serialNumber})`
+        type: ok ? 'success' : 'error',
+        message: `${ok ? '✅' : '❌'} ${res.message || `Invoice #${inv.invoiceNumber} sent to ${res.recipientEmail || recipient}.`}${ok && res.serialNumber ? ` (Serial: ${res.serialNumber})` : ''}`
       });
       if (onRefreshData) onRefreshData();
-      setTimeout(() => setDirectSendToast(null), 5000);
+      setTimeout(() => setDirectSendToast(null), ok ? 5000 : 12000);
     } catch (err: any) {
       setDirectSendToast({
         type: 'error',
@@ -242,18 +245,21 @@ export const InvoicesQuotesView: React.FC<InvoicesQuotesViewProps> = ({
       const targetTenant = tenants.find(t => t.id === inv.tenantId || t.fullName?.toLowerCase() === inv.tenantName?.toLowerCase());
       const recipient = inv.tenantEmail || targetTenant?.email;
       const res = await sendInvoiceEmail(inv.id, recipient);
+      const ok = res.success !== false;
       setDocEmailFeedback({
-        type: 'success',
-        message: `✅ Official invoice statement and PDF attachment dispatched to ${res.recipientEmail || recipient}! (Serial: ${res.serialNumber})`
+        type: ok ? 'success' : 'error',
+        message: `${ok ? '✅' : '❌'} ${res.message || `Invoice sent to ${res.recipientEmail || recipient}.`}${ok && res.serialNumber ? ` (Serial: ${res.serialNumber})` : ''}`
       });
-      setSelectedDocument({
-        ...selectedDocument,
-        data: {
-          ...selectedDocument.data,
-          emailedToTenant: true,
-          emailSentAt: new Date().toISOString()
-        }
-      });
+      if (ok) {
+        setSelectedDocument({
+          ...selectedDocument,
+          data: {
+            ...selectedDocument.data,
+            emailedToTenant: true,
+            emailSentAt: new Date().toISOString()
+          }
+        });
+      }
       if (onRefreshData) onRefreshData();
     } catch (err: any) {
       setDocEmailFeedback({
@@ -435,10 +441,17 @@ export const InvoicesQuotesView: React.FC<InvoicesQuotesViewProps> = ({
         jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
       };
 
-      await (html2pdf as any)().set(opt).from(element).save();
-    } catch (err) {
-      console.error('PDF generation error, falling back to window.print:', err);
-      window.print();
+      // Build the PDF in memory and save it with the phone-safe helper (html2pdf's own .save() does nothing inside the Android app).
+      const pdfBlob: Blob = await (html2pdf as any)().set(opt).from(element).outputPdf('blob');
+      await saveFile(pdfBlob, filename, { dialogTitle: 'Save or open this document' });
+    } catch (err: any) {
+      console.error('PDF generation error:', err);
+      if (isNativeApp()) {
+        // Printing does nothing inside the app, so say what happened instead.
+        setDocEmailFeedback({ type: 'error', message: `❌ ${err?.message || 'The PDF could not be created.'} Please try again.` });
+      } else {
+        window.print();
+      }
     } finally {
       setIsDownloadingPdf(false);
     }
