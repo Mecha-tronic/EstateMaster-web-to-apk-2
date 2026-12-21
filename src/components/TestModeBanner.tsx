@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, FlaskConical } from 'lucide-react';
 import { fetchServerTestMode } from '../lib/api';
 
@@ -9,6 +9,21 @@ import { fetchServerTestMode } from '../lib/api';
 export const TestModeBanner: React.FC = () => {
   const [on, setOn] = useState(false);
   const [open, setOpen] = useState(false);
+  const barRef = useRef<HTMLDivElement>(null);
+
+  // The banner sits on top of the page, so the page must start below it (otherwise it hides the menu bar and the top of every
+  // screen). Its height is published as --test-banner-h; index.css uses it to push the page down.
+  useEffect(() => {
+    const root = document.documentElement;
+    const el = barRef.current;
+    if (!on || !el) { root.style.removeProperty('--test-banner-h'); return; }
+    const apply = () => root.style.setProperty('--test-banner-h', `${Math.ceil(el.getBoundingClientRect().height)}px`);
+    apply();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(apply) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', apply);
+    return () => { ro?.disconnect(); window.removeEventListener('resize', apply); root.style.removeProperty('--test-banner-h'); };
+  }, [on]);
 
   useEffect(() => {
     let alive = true;
@@ -20,7 +35,7 @@ export const TestModeBanner: React.FC = () => {
 
   if (!on) return null;
   return (
-    <div className="fixed top-0 inset-x-0 z-[80] bg-amber-400 text-amber-950 text-[11px] font-bold shadow-md" role="status" data-testid="test-mode-banner">
+    <div ref={barRef} className="fixed top-0 inset-x-0 z-[45] bg-amber-400 text-amber-950 text-[11px] font-bold shadow-md" role="status" data-testid="test-mode-banner">
       <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open}
         className="w-full flex items-center justify-center gap-1.5 py-1 px-3 cursor-pointer">
         <FlaskConical className="w-3.5 h-3.5 shrink-0" />

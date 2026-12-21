@@ -84,9 +84,15 @@ export function welcomeEmailHtml(opts: {
 }
 
 export function receiptEmailHtml(opts: {
-  pay: Payment; invoice?: Invoice; serial: string; recipientName: string; history: Payment[]; cumulative: number; downloadUrl: string; pdfFilename: string;
+  pay: Payment; invoice?: Invoice; serial: string; recipientName: string; history: Payment[]; cumulative: number;
+  /** Where the whole account stands after this payment (omitted only if it could not be worked out). */
+  position?: { arrears: number; credit: number; totalInvoiced: number; totalPaid: number };
+  /** This invoice after the payment. */
+  invoiceTotal?: number; invoicePaid?: number; invoiceBalance?: number;
+  receipt: { filename: string; attached: boolean; url: string };
+  statement?: { filename: string; attached: boolean; url: string };
 }): string {
-  const { pay, invoice, serial, history } = opts;
+  const { pay, invoice, serial, history, position } = opts;
   const rows = history.map((p, i) => `
     <tr style="background:${i % 2 ? '#f8fafc' : '#fff'}">
       <td style="padding:8px 10px;font-size:12px">${i + 1}</td>
@@ -107,9 +113,36 @@ export function receiptEmailHtml(opts: {
       ${a.accountMasked ? `<p style="margin:2px 0">Credited account: ${e(a.accountMasked)}</p>` : ''}
       <p style="margin:2px 0">Verified at: ${a.verifiedAt ? e(new Date(a.verifiedAt).toLocaleString('en-KE')) : ''}</p>
     </div>` : '';
+
+  // The headline the tenant cares about: what is still owed after this payment.
+  const owing = Boolean(position && position.arrears > 0);
+  const credit = Boolean(position && !owing && position.credit > 0);
+  const arrearsBox = position ? `
+    <div style="background:${owing ? '#fef2f2' : '#f0fdf4'};border:1px solid ${owing ? '#fca5a5' : '#86efac'};border-radius:12px;padding:18px;margin:0 0 20px">
+      <p style="margin:0 0 4px;font-size:12px;font-weight:bold;letter-spacing:.04em;color:${owing ? '#991b1b' : '#166534'}">UPDATED ARREARS AFTER THIS PAYMENT</p>
+      <p style="margin:0 0 6px;font-size:26px;font-weight:800;color:${owing ? '#b91c1c' : '#15803d'}">${owing ? kes(position!.arrears) : credit ? `Credit ${kes(position!.credit)}` : 'NIL'}</p>
+      <p style="margin:0;font-size:13px;color:${owing ? '#7f1d1d' : '#14532d'}">${owing ? 'This is the amount still owed across all your invoices.' : credit ? 'You have paid more than invoiced; the extra is held as credit on your account.' : 'Nothing is owed. Your account is up to date. Thank you!'}</p>
+      ${opts.invoiceBalance != null ? `<p style="margin:10px 0 0;font-size:12px;color:#475569;border-top:1px solid ${owing ? '#fecaca' : '#bbf7d0'};padding-top:8px">Invoice #${e(invoice?.invoiceNumber || pay.invoiceId)}: total ${kes(opts.invoiceTotal ?? invoice?.totalAmount ?? 0)} &middot; paid so far ${kes(opts.invoicePaid ?? invoice?.amountPaid ?? 0)} &middot; balance <strong>${kes(opts.invoiceBalance)}</strong></p>` : ''}
+    </div>` : '';
+
+  const files = [opts.receipt, opts.statement].filter(Boolean) as { filename: string; attached: boolean; url: string }[];
+  const attachedList = [
+    opts.receipt.attached ? `<strong>${e(opts.receipt.filename)}</strong> (your receipt)` : '',
+    opts.statement?.attached ? `<strong>${e(opts.statement.filename)}</strong> (your statement of account)` : ''
+  ].filter(Boolean);
+  const attachNote = attachedList.length === files.length
+    ? `${files.length === 2 ? 'Two separate PDF files are' : 'A PDF file is'} attached: ${attachedList.join(' and ')}.`
+    : attachedList.length
+      ? `Attached: ${attachedList.join(' and ')}. The other document could not be attached this time, so use its button below.`
+      : 'The PDF files could not be attached this time, so use the buttons below to download them.';
+  const buttons = [
+    `<a href="${e(opts.receipt.url)}" style="display:inline-block;background:#16a34a;color:#fff;text-decoration:none;font-weight:bold;font-size:13px;padding:12px 20px;border-radius:8px;margin:4px">Download Receipt PDF</a>`,
+    opts.statement ? `<a href="${e(opts.statement.url)}" style="display:inline-block;background:#0284c7;color:#fff;text-decoration:none;font-weight:bold;font-size:13px;padding:12px 20px;border-radius:8px;margin:4px">Download Statement PDF</a>` : ''
+  ].join('');
+
   return `
   <div style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#0f172a">
-    <div style="background:#f0fdf4;border:1px solid #86efac;border-radius:12px;padding:20px;margin-bottom:24px">
+    <div style="background:#f0fdf4;border:1px solid #86efac;border-radius:12px;padding:20px;margin-bottom:20px">
       <h3 style="color:#166534;margin:0 0 12px;font-size:18px">Payment Received &amp; Verified</h3>
       <p style="color:#15803d;font-size:14px;margin:0 0 16px">Dear <strong>${e(opts.recipientName)}</strong>, we received <strong>${kes(pay.amount)}</strong> for <strong>Invoice #${e(invoice?.invoiceNumber || pay.invoiceId)}</strong> (${e(pay.propertyName)} - Unit ${e(pay.unitNumber)}).</p>
       <div style="background:#fff;border:1px solid #bbf7d0;border-radius:8px;padding:14px;font-size:13px">
@@ -121,19 +154,20 @@ export function receiptEmailHtml(opts: {
       </div>
       ${audit}
     </div>
-    <h4 style="margin:0 0 6px;font-size:15px">Lifetime Payment Statement</h4>
+    ${arrearsBox}
+    <h4 style="margin:0 0 6px;font-size:15px">Statement: all your payments since you moved in</h4>
     <table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;border:1px solid #e2e8f0">
       <thead><tr style="background:#0f172a;color:#fff;text-align:left"><th style="padding:8px 10px;font-size:11px">#</th><th style="padding:8px 10px;font-size:11px">Date</th><th style="padding:8px 10px;font-size:11px">Reference</th><th style="padding:8px 10px;font-size:11px">Period</th><th style="padding:8px 10px;font-size:11px">Method</th><th style="padding:8px 10px;font-size:11px;text-align:right">Amount</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
     <div style="background:#fef9c3;border:1px solid #fde047;border-radius:12px;padding:18px;margin:20px 0;display:flex;justify-content:space-between">
-      <span style="font-size:12px;font-weight:bold;color:#854d0e">CUMULATIVE PAID (${history.length} payments)</span>
+      <span style="font-size:12px;font-weight:bold;color:#854d0e">TOTAL PAID SINCE MOVE-IN (${history.length} payment${history.length === 1 ? '' : 's'})</span>
       <span style="font-size:20px;font-weight:800;color:#713f12">${kes(opts.cumulative)}</span>
     </div>
     <div style="text-align:center;margin-bottom:16px">
-      <p style="font-size:12px;color:#64748b">The PDF (<strong>${e(opts.pdfFilename)}</strong>) is attached.</p>
-      <a href="${e(opts.downloadUrl)}" style="display:inline-block;background:#0284c7;color:#fff;text-decoration:none;font-weight:bold;font-size:13px;padding:12px 24px;border-radius:8px">Download Receipt PDF</a>
-      <p style="font-size:11px;color:#94a3b8">This secure link expires in 7 days.</p>
+      <p style="font-size:12px;color:#64748b">${attachNote}</p>
+      ${buttons}
+      <p style="font-size:11px;color:#94a3b8">These secure links expire in 7 days.</p>
     </div>
   </div>`;
 }

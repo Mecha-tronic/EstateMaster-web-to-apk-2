@@ -139,6 +139,14 @@ describe('failures are explained in plain language', () => {
     assert.equal(sender.transient, false); assert.match(String(sender.errorHint), /EMAIL_FROM/);
   });
 
+  test('a brand-new Brevo account that is not activated yet, and the daily limit, are explained - not blamed on the key', async () => {
+    const off = await run(403, { code: 'permission_denied', message: 'Your account is not yet activated. Please contact contact@brevo.com in order to activate it.' });
+    assert.equal(off.status, 'failed'); assert.equal(off.transient, false);
+    assert.match(String(off.errorHint), /not activated your account yet/); assert.doesNotMatch(String(off.errorHint), /BREVO_API_KEY/);
+    const cap = await run(429, { code: 'too_many_requests', message: 'You have reached your daily sending limit' });
+    assert.equal(cap.transient, false, 'retrying within the same day cannot help'); assert.match(String(cap.errorHint), /daily sending limit/);
+  });
+
   test('busy / down provider is temporary; an unknown recipient is permanent', async () => {
     assert.equal((await run(503, { message: 'unavailable' })).transient, true);
     assert.equal((await run(429, { message: 'slow down' })).transient, true);

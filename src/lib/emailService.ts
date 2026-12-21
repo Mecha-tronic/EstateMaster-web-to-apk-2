@@ -151,8 +151,14 @@ export function classifyEmailError(err: any, provider: EmailProviderType = 'none
     return { message, transient: false, hint: 'The mail login was refused. Check the username and password (Gmail needs an App Password, not your normal password).' };
   }
   if (status === 401 || status === 403) {
+    if (/not (yet )?activated|activate (it|your)|account.*(suspended|blocked|disabled|pending)/.test(text)) {
+      return { message, transient: false, hint: 'The email service has not activated your account yet. New Brevo accounts are checked before they can send: open the Brevo dashboard, finish any verification it asks for (or contact Brevo support), then try again.' };
+    }
     if (/\bip\b/.test(text)) return { message, transient: false, hint: "Brevo blocked this server's IP address. In Brevo open Settings > Security > Authorized IPs, find the API keys row and click Deactivate for API (a free Render server's address changes)." };
     return { message, transient: false, hint: `The ${provider === 'resend' ? 'RESEND_API_KEY' : 'BREVO_API_KEY'} was refused. Check that it is copied in full and has not been deleted.` };
+  }
+  if ((status === 400 || status === 403 || status === 429) && /daily|quota|limit (reached|exceeded)|reached your .*limit/.test(text)) {
+    return { message, transient: false, hint: "The email service's daily sending limit has been reached (Brevo free allows 300 e-mails a day). Sending works again tomorrow." };
   }
   if (status === 400 && /sender|from/.test(text)) {
     return { message, transient: false, hint: 'The sender address in EMAIL_FROM is not verified with the email service. Verify it there (Brevo: Settings > Senders, Domains, IPs > Senders), then try again.' };

@@ -17,7 +17,7 @@ import { App, body, h, num, str } from './http.js';
 import { logSecurityEvent } from './audit.js';
 import { dispatchSystemEmail } from './mailer.js';
 import { invoiceEmailHtml, quoteEmailHtml } from './templates.js';
-import { buildReceiptPdf, sendReceipt, signedReceiptPath, signedStatementPath } from './receipts.js';
+import { buildReceiptPdf, buildStatementPdf, sendReceipt, signedReceiptPath, signedStatementPath } from './receipts.js';
 import { requireActiveSubscription } from './guards.js';
 import { makePaymentReference } from './bankRoutes.js';
 import {
@@ -417,12 +417,8 @@ export function registerBillingRoutes(app: App) {
     if (!tenant || !canDownload(req, `statement:${tenantId}`, (a) => (a.role === 'landlord' ? tenant.landlordId === a.userId : tenant.id === a.userId))) {
       return res.status(404).json({ error: 'Statement not found or link expired.' });
     }
-    const payments = (await store().where<Payment>(COLLECTIONS.PAYMENTS, 'tenantId', tenantId)).filter((p) => p.status === 'Completed')
-      .sort((a, b) => new Date(a.paymentDate).getTime() - new Date(b.paymentDate).getTime());
-    const wanted = str((req as any).query?.paymentId, 80);
-    const current = payments.find((p) => p.id === wanted) || payments[payments.length - 1];
-    if (!current) return res.status(404).json({ error: 'No completed payments to show yet.' });
-    const { pdf } = await buildReceiptPdf(current);
+    // Always the statement as it stands now (every completed payment since move-in + updated arrears).
+    const { pdf } = await buildStatementPdf(tenantId, tenant.landlordId);
     return sendPdf(res, pdf, `EstateMaster_Statement_${tenant.fullName}.pdf`);
   }));
 }

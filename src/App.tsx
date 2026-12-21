@@ -663,7 +663,7 @@ export default function App() {
             ) : (
               <div className="flex-1 flex flex-col justify-between">
                 {/* Landlord Header Sub-Navigation Bar */}
-                <div className="bg-white/95 backdrop-blur-md border-b border-slate-200/80 px-4 py-3 sm:py-3.5 flex items-center justify-between gap-2 overflow-x-auto text-sm sticky top-0 z-20 shadow-xs">
+                <div className="app-sticky-nav bg-white/95 backdrop-blur-md border-b border-slate-200/80 px-4 py-3 sm:py-3.5 flex items-center justify-between gap-2 overflow-x-auto text-sm sticky top-0 z-20 shadow-xs">
                   <div className="flex items-center gap-2 sm:gap-2.5 font-bold text-sm w-full">
                     <button
                       onClick={() => navigateTab('dashboard')}

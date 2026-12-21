@@ -1475,3 +1475,145 @@ describe('photos picked from a phone', () => {
     assert.equal((await getStore().get<any>(COLLECTIONS.TENANTS, tenant.id))!.profilePictureUrl.length, PROFILE_IMAGE_MAX_CHARS);
   });
 });
+
+// =============================================================================================
+describe('payment e-mail: receipt and statement as two PDFs, with the updated arrears', () => {
+  const KEYS = ['BREVO_API_KEY', 'RESEND_API_KEY', 'GMAIL_USER', 'GMAIL_APP_PASSWORD', 'SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'EMAIL_FROM', 'SMTP_FROM', 'RENDER', 'EMAIL_RETRY_DELAYS_MS'];
+  const saved: Record<string, string | undefined> = {};
+  let realFetch: typeof fetch;
+  let sent: any[] = [];
+  beforeEach(() => {
+    for (const k of KEYS) { saved[k] = process.env[k]; delete process.env[k]; }
+    process.env.BREVO_API_KEY = 'xkeysib-test'; process.env.EMAIL_FROM = 'EstateMaster <owner@example.com>';
+    realFetch = globalThis.fetch; sent = [];
+    globalThis.fetch = (async (_url: any, init: any = {}) => {
+      sent.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ messageId: 'm1' }), { status: 201, headers: { 'content-type': 'application/json' } });
+    }) as any;
+  });
+  const t = (name: string, fn: () => Promise<void>) => test(name, async () => {
+    try { await fn(); } finally { globalThis.fetch = realFetch; for (const k of KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } }
+  });
+  const until = async (check: () => boolean, ms = 4000) => { const end = Date.now() + ms; while (Date.now() < end) { if (check()) return true; await new Promise((r) => setTimeout(r, 15)); } return false; };
+
+  /** Reads the text out of a pdfkit PDF (content streams are deflated; standard-font text is hex in TJ/Tj operators). */
+  const pdfText = async (buf: Buffer) => {
+    const zlib = await import('node:zlib');
+    const s = buf.toString('latin1'); const out: string[] = []; const re = /stream\r?\n/g; let m: RegExpExecArray | null;
+    while ((m = re.exec(s))) {
+      const start = m.index + m[0].length; const end = s.indexOf('endstream', start); if (end < 0) break;
+      let txt: string; try { txt = zlib.inflateSync(Buffer.from(s.slice(start, end), 'latin1')).toString('latin1'); } catch { continue; }
+      for (const op of txt.matchAll(/\[((?:<[0-9a-fA-F]*>|[-\d.\s])*)\]\s*TJ|<([0-9a-fA-F]*)>\s*Tj/g)) {
+        out.push([...(op[1] ?? `<${op[2]}>`).matchAll(/<([0-9a-fA-F]*)>/g)].map((h) => Buffer.from(h[1], 'hex').toString('latin1')).join(''));
+      }
+    }
+    return out.join('\n');
+  };
+  const attachmentsOf = (body: any): Array<{ name: string; buf: Buffer }> => (body.attachment || []).map((a: any) => ({ name: a.name, buf: Buffer.from(a.content, 'base64') }));
+
+  async function scene() {
+    const l = await seedLandlord({ companyName: 'Alice Properties' });
+    const { tenant } = await seedUnitAndTenant(l, 'R1', { fullName: 'Wanjiru Njeri', email: 'wanjiru.r1@example.com', emailLower: 'wanjiru.r1@example.com' });
+    const october = await seedInvoice(l, tenant, { periodMonth: 'October 2026', dueDate: '2026-10-06', totalAmount: 50000, amountPaid: 50000, status: 'Paid' });
+    const november = await seedInvoice(l, tenant, { periodMonth: 'November 2026', dueDate: '2026-11-06', issueDate: '2026-11-01', totalAmount: 50000, amountPaid: 0, status: 'Unpaid' });
+    const mk = (id: string, over: Record<string, any>) => getStore().set(COLLECTIONS.PAYMENTS, id, { id, landlordId: l.id, tenantId: tenant.id, tenantName: tenant.fullName, tenantEmail: tenant.email, unitNumber: 'R1', propertyName: tenant.propertyName, paymentMethod: 'M-Pesa', ...over });
+    await mk('pay-old', { invoiceId: october.id, amount: 50000, status: 'Completed', paymentDate: '2026-10-02T08:00:00Z', referenceCode: 'OLDPAY-001', periodMonth: 'October 2026' });
+    await mk('pay-failed', { invoiceId: november.id, amount: 7777, status: 'Failed', paymentDate: '2026-11-03T08:00:00Z', referenceCode: 'FAILEDPAY-9' });
+    return { l, tenant, october, november, tok: await tokenFor(l, 'landlord') };
+  }
+  const record = (tok: string, invoiceId: string, amount: number, referenceCode: string) =>
+    call('POST', '/api/payments/record', { token: tok, body: { invoiceId, amount, paymentMethod: 'Cash', referenceCode } });
+
+  t('after a payment the tenant gets ONE e-mail: arrears in the body, the receipt PDF and a separate statement PDF', async () => {
+    const { november, tok, tenant } = await scene();
+    const r = await record(tok, november.id, 20000, 'CASHNOV-1');
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.ok(await until(() => sent.length >= 1), 'an e-mail was sent');
+    assert.equal(sent.length, 1);
+    const mail = sent[0];
+    assert.equal(mail.to[0].email, tenant.email);
+
+    // two separate, real PDFs
+    const files = attachmentsOf(mail);
+    assert.equal(files.length, 2);
+    const receipt = files.find((f) => f.name.startsWith('Receipt_'))!, statement = files.find((f) => f.name.startsWith('Statement_'))!;
+    assert.ok(receipt && statement, `file names: ${files.map((f) => f.name).join(', ')}`);
+    for (const f of files) assert.equal(f.buf.subarray(0, 5).toString(), '%PDF-');
+    assert.notEqual(receipt.buf.toString('base64'), statement.buf.toString('base64'));
+
+    // updated arrears: November was 50,000, 20,000 now paid => 30,000 still owed (October is settled; the FAILED payment never counts)
+    const rText = await pdfText(receipt.buf);
+    assert.match(rText, /OFFICIAL PAYMENT RECEIPT/); assert.match(rText, /CASHNOV-1/); assert.match(rText, /UPDATED ARREARS AFTER THIS PAYMENT/);
+    assert.match(rText, /KSh 30,000/);
+    assert.doesNotMatch(rText, /PAYMENTS RECEIVED SINCE MOVE-IN/, 'the receipt does not contain the statement');
+
+    // statement: every completed payment since move-in, the total, the arrears - and nothing from the failed payment
+    const sText = await pdfText(statement.buf);
+    assert.match(sText, /STATEMENT OF ACCOUNT/); assert.match(sText, /PAYMENTS RECEIVED SINCE MOVE-IN/);
+    assert.match(sText, /OLDPAY-001/); assert.match(sText, /CASHNOV-1/);
+    assert.match(sText, /KSh 70,000/, 'total paid since move-in = 50,000 + 20,000');
+    assert.match(sText, /UPDATED ARREARS/); assert.match(sText, /KSh 30,000/);
+    assert.doesNotMatch(sText, /FAILEDPAY-9/); assert.doesNotMatch(sText, /KSh 7,777/);
+    assert.doesNotMatch(sText, /OFFICIAL PAYMENT RECEIPT/, 'the statement does not contain the receipt');
+
+    // the e-mail itself says what is owed and mentions both files and both download buttons
+    assert.match(mail.subject, /balance KSh 30,000/);
+    assert.match(mail.htmlContent, /UPDATED ARREARS AFTER THIS PAYMENT/); assert.match(mail.htmlContent, /KSh 30,000/);
+    assert.ok(mail.htmlContent.includes(receipt.name) && mail.htmlContent.includes(statement.name));
+    assert.match(mail.htmlContent, /Download Receipt PDF/); assert.match(mail.htmlContent, /Download Statement PDF/);
+    assert.match(mail.htmlContent, /Two separate PDF files are attached/);
+  });
+
+  t('once everything is paid the e-mail and both PDFs say the account is up to date', async () => {
+    const { november, tok } = await scene();
+    assert.equal((await record(tok, november.id, 20000, 'CASHNOV-1')).status, 201);
+    assert.ok(await until(() => sent.length >= 1));
+    assert.equal((await record(tok, november.id, 30000, 'CASHNOV-2')).status, 201);
+    assert.ok(await until(() => sent.length >= 2));
+    const mail = sent[1];
+    assert.match(mail.subject, /account up to date/);
+    assert.match(mail.htmlContent, /Nothing is owed/); assert.match(mail.htmlContent, />NIL</);
+    const files = attachmentsOf(mail);
+    assert.match(await pdfText(files.find((f) => f.name.startsWith('Receipt_'))!.buf), /NIL/);
+    const sText = await pdfText(files.find((f) => f.name.startsWith('Statement_'))!.buf);
+    assert.match(sText, /NIL/); assert.match(sText, /KSh 100,000/); assert.match(sText, /CASHNOV-2/);
+  });
+
+  t('the download routes return the same two documents: receipt-only and statement-only', async () => {
+    const { november, tok, tenant } = await scene();
+    const rec = await record(tok, november.id, 20000, 'CASHNOV-1');
+    assert.equal(rec.status, 201);
+    const payId = rec.body.payment.id;
+    const tTok = await tokenFor(tenant, 'tenant');
+
+    const rcpt = await call('GET', `/api/payments/${payId}/receipt-pdf`, { token: tTok });
+    assert.equal(rcpt.status, 200); assert.equal(rcpt.headers['content-type'], 'application/pdf');
+    const rText = await pdfText(rcpt.body);
+    assert.match(rText, /OFFICIAL PAYMENT RECEIPT/); assert.doesNotMatch(rText, /PAYMENTS RECEIVED SINCE MOVE-IN/);
+
+    const stm = await call('GET', `/api/tenants/${tenant.id}/statement-pdf`, { token: tTok });
+    assert.equal(stm.status, 200); assert.equal(stm.headers['content-type'], 'application/pdf');
+    const sText = await pdfText(stm.body);
+    assert.match(sText, /STATEMENT OF ACCOUNT/); assert.match(sText, /OLDPAY-001/); assert.match(sText, /KSh 30,000/);
+    assert.doesNotMatch(sText, /OFFICIAL PAYMENT RECEIPT/);
+
+    // the signed link from the e-mail works without signing in, and only for that tenant's statement
+    const link = (await call('GET', `/api/tenants/${tenant.id}/statement-link`, { token: tTok })).body.path as string;
+    const u = new URL(link, 'https://x.example');
+    const viaLink = await call('GET', u.pathname, { query: Object.fromEntries(u.searchParams) });
+    assert.equal(viaLink.status, 200);
+    assert.equal((await call('GET', `/api/tenants/${tenant.id}/statement-pdf`)).status, 404, 'no link, no sign-in: refused');
+  });
+
+  t('a tenant with a long history gets a statement that continues onto more pages instead of being cut off', async () => {
+    const { l, tenant, november, tok } = await scene();
+    for (let i = 0; i < 60; i++) {
+      await getStore().set(COLLECTIONS.PAYMENTS, `pay-hist-${i}`, { id: `pay-hist-${i}`, landlordId: l.id, tenantId: tenant.id, tenantName: tenant.fullName, amount: 1000, status: 'Completed', paymentMethod: 'M-Pesa', paymentDate: `2025-${String((i % 12) + 1).padStart(2, '0')}-05T08:00:00Z`, referenceCode: `HIST-${String(i).padStart(3, '0')}` });
+    }
+    assert.equal((await record(tok, november.id, 20000, 'CASHNOV-1')).status, 201);
+    assert.ok(await until(() => sent.length >= 1));
+    const sText = await pdfText(attachmentsOf(sent[0]).find((f) => f.name.startsWith('Statement_'))!.buf);
+    for (const ref of ['HIST-000', 'HIST-030', 'HIST-059', 'CASHNOV-1', 'OLDPAY-001']) assert.match(sText, new RegExp(ref), `${ref} is in the statement`);
+    assert.match(sText, /KSh 130,000/, '60 x 1,000 + 50,000 + 20,000');
+  });
+});

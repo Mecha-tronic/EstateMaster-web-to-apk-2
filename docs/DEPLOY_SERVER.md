@@ -85,13 +85,20 @@ e-mail service that works over the normal web port can send from there. Brevo's 
    as a landlord, open **Security & 2FA** and tap **Send Test Email Now**: the e-mail should arrive within seconds (check
    Spam too).
 
-If something is wrong the app says exactly what to change (for example a blocked IP, an unverified sender or a refused key).
+If something is wrong the app says exactly what to change (for example a blocked IP, an unverified sender, a refused key, or a
+brand-new Brevo account that Brevo has not activated yet: Brevo checks new accounts by hand, so finish any verification it
+asks for in its dashboard, or contact Brevo support, and sending starts working once they confirm).
 A sender at gmail.com works for a pilot but many inboxes put it in spam; for real use verify an address on your own
 domain in Brevo (it then asks you to add two DNS records).
 
 Other ways to send, if your host allows outgoing mail ports (not Render's free plan): Gmail (`GMAIL_USER`,
 `GMAIL_APP_PASSWORD`), any SMTP server (`SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`),
 or Resend (`RESEND_API_KEY` + `EMAIL_FROM`, needs a verified domain).
+
+After every payment (whether recorded by the landlord, verified from the bank, or paid by M-Pesa) the tenant is e-mailed once:
+the message shows the updated arrears (or "NIL" / credit), with two separate PDF files attached: the receipt for that payment,
+and the statement of account listing every payment since move-in. Both can also be downloaded from the app (Payment ledger >
+Receipt PDF / Statement PDF) and from buttons in the e-mail (links valid for 7 days).
 
 How sending works: each e-mail is sent as soon as the action happens (a receipt when a payment posts, an invoice when it is
 sent) with a time limit of about 15 seconds, so nothing hangs. If the e-mail service is temporarily unavailable the server

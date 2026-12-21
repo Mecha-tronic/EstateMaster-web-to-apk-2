@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { BadgeCheck, Download, Loader2, ShieldAlert, ShieldCheck } from 'lucide-react';
-import { downloadReceiptPdf } from '../lib/api';
+import { downloadReceiptPdf, downloadStatementPdf } from '../lib/api';
 import { BankAuditTrail, Payment } from '../types';
 
 const BANK_LABEL: Record<string, string> = {
@@ -32,6 +32,7 @@ const when = (iso?: string) => {
 /** Shows how a payment was verified and lets the user download the PDF receipt carrying the same audit trail. */
 export const PaymentReceiptAuditCard: React.FC<{ payment: Payment; compact?: boolean }> = ({ payment, compact }) => {
   const [busy, setBusy] = useState(false);
+  const [busyStatement, setBusyStatement] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const audit: BankAuditTrail | undefined = payment.bankAudit;
   const manual = !audit || audit.verifiedVia === 'manual-landlord' || payment.verificationSource === 'manual-landlord';
@@ -41,6 +42,14 @@ export const PaymentReceiptAuditCard: React.FC<{ payment: Payment; compact?: boo
     try { await downloadReceiptPdf(payment.id, `Receipt_${payment.referenceCode || payment.id}.pdf`); }
     catch (e: any) { setErr(e?.message || 'Could not download the receipt.'); }
     finally { setBusy(false); }
+  };
+
+  const downloadStatement = async () => {
+    if (!payment.tenantId) return;
+    setBusyStatement(true); setErr(null);
+    try { await downloadStatementPdf(payment.tenantId, payment.id, `Statement_${payment.tenantName || 'tenant'}.pdf`.replace(/\s+/g, '_')); }
+    catch (e: any) { setErr(e?.message || 'Could not download the statement.'); }
+    finally { setBusyStatement(false); }
   };
 
   const rows: [string, string | undefined][] = audit ? [
@@ -59,14 +68,21 @@ export const PaymentReceiptAuditCard: React.FC<{ payment: Payment; compact?: boo
 
   return (
     <div className={`rounded-xl border ${manual ? 'border-amber-200 bg-amber-50/60' : 'border-emerald-200 bg-emerald-50/60'} ${compact ? 'p-2.5' : 'p-3'} text-xs text-slate-800 space-y-2`} data-testid="receipt-audit-card">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className={`flex items-center gap-1.5 font-extrabold ${manual ? 'text-amber-900' : 'text-emerald-900'}`}>
           {manual ? <ShieldAlert className="w-4 h-4 text-amber-600" /> : <BadgeCheck className="w-4 h-4 text-emerald-600" />}
           {manual ? 'Recorded by landlord' : 'Verified bank audit trail'}
         </span>
-        <button type="button" onClick={download} disabled={busy} className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 font-bold text-[11px] flex items-center gap-1 disabled:opacity-50 cursor-pointer">
-          {busy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />} Receipt PDF
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button type="button" onClick={download} disabled={busy} className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 font-bold text-[11px] flex items-center gap-1 disabled:opacity-50 cursor-pointer">
+            {busy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />} Receipt PDF
+          </button>
+          {payment.tenantId && (
+            <button type="button" onClick={downloadStatement} disabled={busyStatement} className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 font-bold text-[11px] flex items-center gap-1 disabled:opacity-50 cursor-pointer">
+              {busyStatement ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />} Statement PDF
+            </button>
+          )}
+        </div>
       </div>
       {audit ? (
         <dl className={`grid ${compact ? 'grid-cols-1' : 'grid-cols-2'} gap-x-4 gap-y-1`}>

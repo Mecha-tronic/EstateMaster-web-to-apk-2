@@ -7,7 +7,8 @@ import { COLLECTIONS } from './db.js';
 import { signLink } from './auth.js';
 import { dispatchSystemEmail } from './mailer.js';
 import { receiptEmailHtml } from './templates.js';
-import { generatePaymentReceiptAndStatementPdf } from '../lib/pdfStatementGenerator.js';
+import { generateReceiptPdf, generateStatementPdf, type AccountPosition } from '../lib/pdfReceiptStatement.js';
+import { calculateTenantArrears, type TenantArrearsSummary } from '../lib/arrears.js';
 import { generateSerial } from '../lib/security.js';
 import type { Invoice, Landlord, Payment, Tenant } from '../types.js';
 
@@ -61,37 +62,99 @@ async function tenantHistory(tenantId: string): Promise<Payment[]> {
     .sort((a, b) => new Date(a.paymentDate).getTime() - new Date(b.paymentDate).getTime());
 }
 
-export async function buildReceiptPdf(current: Payment): Promise<{ pdf: Buffer; history: Payment[]; cumulative: number }> {
-  const store = getStore();
-  const tenant = current.tenantId ? await store.get<Tenant>(COLLECTIONS.TENANTS, current.tenantId) : undefined;
-  const landlord = current.landlordId ? await store.get<Landlord>(COLLECTIONS.LANDLORDS, current.landlordId) : undefined;
-  const invoice = current.invoiceId ? await store.get<Invoice>(COLLECTIONS.INVOICES, current.invoiceId) : undefined;
-  const history = current.tenantId ? await tenantHistory(current.tenantId) : [current];
-  const cumulative = history.reduce((s, p) => s + (Number(p.amount) || 0), 0);
-  const audit = paymentAuditLines(current);
-  const pdf = await generatePaymentReceiptAndStatementPdf({
-    companyName: landlord?.companyName || landlord?.name,
-    landlordName: landlord?.name, landlordPhone: landlord?.phone, landlordEmail: landlord?.email,
-    tenantName: current.tenantName || tenant?.fullName || 'Tenant',
-    tenantEmail: current.tenantEmail || tenant?.email || '', tenantPhone: tenant?.phone || '',
-    unitNumber: current.unitNumber || tenant?.unitNumber || '', propertyName: current.propertyName || tenant?.propertyName || '',
-    moveInDate: tenant?.moveInDate || '',
-    currentPayment: {
-      serialNumber: current.serialNumber || generateSerial('RCT'), amount: current.amount, paymentMethod: current.paymentMethod,
-      referenceCode: current.referenceCode, paymentDate: current.paymentDate, periodMonth: current.periodMonth || invoice?.periodMonth,
-      invoiceNumber: invoice?.invoiceNumber || current.invoiceId,
-      audit: audit.length ? { title: current.bankAudit ? 'Verified bank audit trail' : 'Verification note', lines: audit } : undefined
-    },
-    paymentHistory: history.map((p) => ({
-      paymentDate: p.paymentDate, amount: p.amount, paymentMethod: p.paymentMethod, referenceCode: p.referenceCode,
-      periodMonth: p.periodMonth || p.notes, notes: p.notes
-    })),
-    cumulativeTotalPaid: cumulative
-  });
-  return { pdf, history, cumulative };
+/** Everything known about a tenant's account right now: completed payments, invoices and the arrears worked out from them. */
+export interface TenantLedger {
+  tenant?: Tenant;
+  landlord?: Landlord;
+  history: Payment[];
+  cumulative: number;
+  summary?: TenantArrearsSummary;
+  position?: AccountPosition;
 }
 
-/** Sends the receipt e-mail (with PDF) for a posted payment. Never throws. */
+export async function loadTenantLedger(tenantId: string | undefined, landlordId: string | undefined, fallbackPayment?: Payment): Promise<TenantLedger> {
+  const store = getStore();
+  const tenant = tenantId ? await store.get<Tenant>(COLLECTIONS.TENANTS, tenantId) : undefined;
+  const landlord = landlordId ? await store.get<Landlord>(COLLECTIONS.LANDLORDS, landlordId) : undefined;
+  const history = tenantId ? await tenantHistory(tenantId) : fallbackPayment ? [fallbackPayment] : [];
+  const cumulative = history.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+  let summary: TenantArrearsSummary | undefined;
+  let position: AccountPosition | undefined;
+  if (tenant) {
+    const invoices = await store.where<Invoice>(COLLECTIONS.INVOICES, 'tenantId', tenant.id);
+    summary = calculateTenantArrears(tenant, invoices, history);
+    position = {
+      arrears: Math.max(0, summary.totalArrears), credit: Math.max(0, summary.totalOverpaid),
+      totalInvoiced: summary.totalInvoiced, totalPaid: summary.totalPaid, asAt: new Date().toISOString()
+    };
+  }
+  return { tenant, landlord, history, cumulative, summary, position };
+}
+
+function partyOf(ledger: TenantLedger, fallback: { tenantName?: string; tenantEmail?: string; unitNumber?: string; propertyName?: string }) {
+  const { tenant, landlord } = ledger;
+  return {
+    companyName: landlord?.companyName || landlord?.name,
+    landlordName: landlord?.name, landlordPhone: landlord?.phone, landlordEmail: landlord?.email,
+    tenantName: fallback.tenantName || tenant?.fullName || 'Tenant',
+    tenantEmail: fallback.tenantEmail || tenant?.email || '', tenantPhone: tenant?.phone || '',
+    unitNumber: fallback.unitNumber || tenant?.unitNumber || '', propertyName: fallback.propertyName || tenant?.propertyName || '',
+    moveInDate: tenant?.moveInDate || ''
+  };
+}
+
+/** Receipt for ONE payment (separate PDF) including where the invoice and the whole account stand afterwards. */
+export async function buildReceiptPdf(current: Payment, ledgerIn?: TenantLedger): Promise<{ pdf: Buffer; ledger: TenantLedger }> {
+  const ledger = ledgerIn || await loadTenantLedger(current.tenantId, current.landlordId, current);
+  const invoice = current.invoiceId ? await getStore().get<Invoice>(COLLECTIONS.INVOICES, current.invoiceId) : undefined;
+  const row = ledger.summary?.monthlyBreakdown.find((r) => r.invoiceId === current.invoiceId);
+  const audit = paymentAuditLines(current);
+  const invoiceNumber = invoice?.invoiceNumber || row?.invoiceNumber || current.invoiceId;
+  const pdf = await generateReceiptPdf({
+    ...partyOf(ledger, current),
+    payment: {
+      serialNumber: current.serialNumber || generateSerial('RCT'), amount: current.amount, paymentMethod: current.paymentMethod,
+      referenceCode: current.referenceCode, paymentDate: current.paymentDate, periodMonth: current.periodMonth || invoice?.periodMonth,
+      invoiceNumber,
+      audit: audit.length ? { title: current.bankAudit ? 'Verified bank audit trail' : 'Verification note', lines: audit } : undefined
+    },
+    invoice: invoice || row ? {
+      invoiceNumber: String(invoiceNumber || ''), periodMonth: invoice?.periodMonth || row?.periodMonth,
+      totalAmount: row?.totalAmount ?? Number(invoice?.totalAmount) ?? 0,
+      amountPaid: row?.amountPaid ?? Number(invoice?.amountPaid) ?? 0,
+      balance: row ? row.arrearsRemaining : Math.max(0, (Number(invoice?.totalAmount) || 0) - (Number(invoice?.amountPaid) || 0))
+    } : undefined,
+    position: ledger.position
+  });
+  return { pdf, ledger };
+}
+
+/** Statement of account (separate PDF): every completed payment since move-in plus the updated arrears. */
+export async function buildStatementPdf(tenantId: string, landlordId: string | undefined, serialNumber?: string, ledgerIn?: TenantLedger): Promise<{ pdf: Buffer; ledger: TenantLedger }> {
+  const ledger = ledgerIn || await loadTenantLedger(tenantId, landlordId);
+  const { summary, history } = ledger;
+  const last = history[history.length - 1];
+  const pdf = await generateStatementPdf({
+    ...partyOf(ledger, { tenantName: last?.tenantName, tenantEmail: last?.tenantEmail, unitNumber: last?.unitNumber, propertyName: last?.propertyName }),
+    serialNumber: serialNumber || generateSerial('STM'),
+    payments: history.map((p) => ({
+      paymentDate: p.paymentDate, referenceCode: p.referenceCode || p.serialNumber || '', periodMonth: p.periodMonth || p.notes,
+      paymentMethod: p.paymentMethod, amount: p.amount
+    })),
+    cumulativeTotalPaid: ledger.cumulative,
+    position: ledger.position || { arrears: 0, credit: 0, totalInvoiced: 0, totalPaid: ledger.cumulative, asAt: new Date().toISOString() },
+    invoices: summary?.monthlyBreakdown
+      .slice()
+      .sort((a, b) => String(a.dueDate || a.periodMonth).localeCompare(String(b.dueDate || b.periodMonth)))
+      .map((r) => ({ invoiceNumber: r.invoiceNumber, periodMonth: r.periodMonth, totalAmount: r.totalAmount, amountPaid: r.amountPaid, balance: r.arrearsRemaining, status: r.status }))
+  });
+  return { pdf, ledger };
+}
+
+/**
+ * Sends the payment e-mail for a posted payment. It carries: the updated arrears in the body, the receipt as one PDF and
+ * the statement of every payment since move-in as a SEPARATE PDF. Never throws.
+ */
 export async function sendReceipt(payment: Payment, invoice?: Invoice): Promise<void> {
   try {
     const store = getStore();
@@ -100,20 +163,39 @@ export async function sendReceipt(payment: Payment, invoice?: Invoice): Promise<
     if (!to) return;
     const serial = payment.serialNumber || generateSerial('RCT');
     const name = payment.tenantName || tenant?.fullName || 'Resident';
-    let built: Awaited<ReturnType<typeof buildReceiptPdf>> | null = null;
-    try { built = await buildReceiptPdf({ ...payment, serialNumber: serial }); } catch (e) { console.warn('[receipt] PDF failed:', (e as any)?.message); }
-    const history = built?.history || [payment];
-    const filename = `Receipt_${serial}.pdf`;
+    const stmtSerial = generateSerial('STM');
+    const paid: Payment = { ...payment, serialNumber: serial };
+
+    // One fresh look at the account (the payment is already saved), shared by both PDFs and the e-mail text.
+    const ledger = await loadTenantLedger(payment.tenantId, payment.landlordId, paid).catch((e) => { console.warn('[receipt] ledger failed:', (e as any)?.message); return null; });
+    const attachments: { filename: string; content: Buffer; contentType: string }[] = [];
+    const receiptFile = `Receipt_${serial}.pdf`;
+    const statementFile = `Statement_${stmtSerial}.pdf`;
+    let haveReceipt = false;
+    let haveStatement = false;
+    if (ledger) {
+      try { attachments.push({ filename: receiptFile, content: (await buildReceiptPdf(paid, ledger)).pdf, contentType: 'application/pdf' }); haveReceipt = true; }
+      catch (e) { console.warn('[receipt] receipt PDF failed:', (e as any)?.message); }
+      if (payment.tenantId) {
+        try { attachments.push({ filename: statementFile, content: (await buildStatementPdf(payment.tenantId, payment.landlordId, stmtSerial, ledger)).pdf, contentType: 'application/pdf' }); haveStatement = true; }
+        catch (e) { console.warn('[receipt] statement PDF failed:', (e as any)?.message); }
+      }
+    }
+    const freshInvoice = payment.invoiceId ? await store.get<Invoice>(COLLECTIONS.INVOICES, payment.invoiceId).catch(() => undefined) : undefined;
+    const row = ledger?.summary?.monthlyBreakdown.find((r) => r.invoiceId === payment.invoiceId);
     const res = await dispatchSystemEmail({
       recipientEmail: to, recipientName: name, landlordId: payment.landlordId, documentId: payment.id,
-      subject: `Payment receipt ${payment.referenceCode} (KSh ${Number(payment.amount).toLocaleString('en-KE')})`,
+      subject: `Payment receipt ${payment.referenceCode} (KSh ${Number(payment.amount).toLocaleString('en-KE')})${ledger?.position ? (ledger.position.arrears > 0 ? ` - balance KSh ${ledger.position.arrears.toLocaleString('en-KE')}` : ' - account up to date') : ''}`,
       emailType: 'Payment Receipt', prefix: 'RCT', serialNumber: serial,
       bodyHtml: receiptEmailHtml({
-        pay: payment, invoice, serial, recipientName: name, history,
-        cumulative: built?.cumulative ?? payment.amount, pdfFilename: filename,
-        downloadUrl: `${appBaseUrl()}${signedReceiptPath(payment.id)}`
+        pay: payment, invoice: freshInvoice || invoice, serial, recipientName: name, history: ledger?.history || [payment],
+        cumulative: ledger?.cumulative ?? payment.amount,
+        position: ledger?.position, invoiceBalance: row ? row.arrearsRemaining : undefined,
+        invoicePaid: row?.amountPaid, invoiceTotal: row?.totalAmount,
+        receipt: { filename: receiptFile, attached: haveReceipt, url: `${appBaseUrl()}${signedReceiptPath(payment.id)}` },
+        statement: payment.tenantId ? { filename: statementFile, attached: haveStatement, url: `${appBaseUrl()}${signedStatementPath(payment.tenantId, payment.id)}` } : undefined
       }),
-      attachments: built ? [{ filename, content: built.pdf, contentType: 'application/pdf' }] : undefined,
+      attachments: attachments.length ? attachments : undefined,
       // If the first attempt fails for a temporary reason the server retries; this keeps the payment's status truthful.
       onRetryResult: async (delivered) => { await store.update(COLLECTIONS.PAYMENTS, payment.id, { externalDeliveryStatus: delivered ? 'delivered' : 'failed' }).catch(() => undefined); }
     });

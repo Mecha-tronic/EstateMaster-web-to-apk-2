@@ -29,6 +29,34 @@ body {
   background-color: #FAF8F5;
   color: #0f172a;
   transition: background-color 0.25s ease, color 0.25s ease;
+  /* Room for the yellow TEST MODE bar (its height is set by TestModeBanner; 0 when it is not shown). */
+  padding-top: var(--test-banner-h, 0px);
+}
+
+/* The menu bar sticks just below that bar instead of sliding underneath it. */
+.app-sticky-nav {
+  top: var(--test-banner-h, 0px);
+}
+
+/*
+ * Pop-ups. Every full-screen overlay in the app is `fixed inset-0`. On a phone a pop-up is often taller than the screen
+ * (or than the screen minus the keyboard), and "centre it" would then cut off its top and bottom with no way to scroll.
+ * So the overlay itself scrolls, and the pop-up centres itself with auto margins, which can never push it above the top edge:
+ * a short pop-up stays centred, a tall one starts at the top and scrolls.
+ */
+.fixed.inset-0 {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  align-items: flex-start;
+}
+.fixed.inset-0 > * {
+  margin-top: auto;
+  margin-bottom: auto;
+}
+/* A pop-up that has its own height limit keeps it based on the VISIBLE screen (not the screen behind the browser bar / keyboard). */
+@supports (height: 100dvh) {
+  .fixed.inset-0 > [class*="max-h-["] { max-height: calc(100dvh - 2rem); }
 }
 
 #root {

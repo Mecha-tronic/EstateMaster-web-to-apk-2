@@ -193,7 +193,7 @@ export function generateSessionId(): string {
 /**
  * Official document serial, e.g. SN-RCT-2026-4F9A1C2B (CSPRNG; unique per document).
  */
-export function generateSerial(prefix: 'INV' | 'RCT' | 'OTP' | 'SEC' | 'QTE' | 'WLC' | 'MNT' | 'SUB' = 'SEC'): string {
+export function generateSerial(prefix: 'INV' | 'RCT' | 'STM' | 'OTP' | 'SEC' | 'QTE' | 'WLC' | 'MNT' | 'SUB' = 'SEC'): string {
   return `SN-${prefix}-${new Date().getFullYear()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 }
 
