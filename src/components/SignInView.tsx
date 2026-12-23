@@ -1021,18 +1021,6 @@ export const SignInView: React.FC<SignInViewProps> = ({
           )}
         </div>
 
-        {onOpenServerSettings && (
-          <div className="text-center pt-1">
-            <button
-              type="button"
-              onClick={onOpenServerSettings}
-              className="text-[11px] font-semibold text-slate-500 hover:text-slate-700 underline underline-offset-2 cursor-pointer"
-            >
-              Server settings
-            </button>
-          </div>
-        )}
-
         {/* Two-Factor Authentication Modal */}
         {pending2Fa && (
           <TwoFactorModal
